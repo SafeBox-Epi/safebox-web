@@ -1,23 +1,23 @@
 from datetime import date
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
-from starlette.requests import ClientDisconnect
 
-from ..config import settings
 from ..database import get_db
 from ..models import Device, Inspection
 from ..schemas import DetectionOut, InspectionCreate, InspectionOut
-from ..security import require_admin, require_admin_or_device, require_device
-from ..services.image import cleanup_images, validate_jpeg
+from ..security import require_admin, require_admin_or_device, require_device_or_admin
+from ..services.image import cleanup_images, read_jpeg_request
 from ..services.inspection import create_inspection, process_inspection
 from ..vision.factory import get_vision_provider
 from ..vision.base import VisionProvider
 
 router = APIRouter(prefix="/api/inspections", tags=["inspections"])
+logger = logging.getLogger(__name__)
 
 
 def inspection_query():
@@ -70,7 +70,7 @@ def get_inspection(inspection_id: int, db: Session = Depends(get_db)):
     return inspection_view(find_inspection(db, inspection_id))
 
 
-@router.post("", status_code=201, dependencies=[Depends(require_device)])
+@router.post("", status_code=201, dependencies=[Depends(require_device_or_admin)])
 def add_inspection(body: InspectionCreate, db: Session = Depends(get_db)):
     inspection = create_inspection(db, body.device_id, body.nfc_id)
     return {"inspection_id": inspection.id,
@@ -78,7 +78,7 @@ def add_inspection(body: InspectionCreate, db: Session = Depends(get_db)):
             "required_ppe": inspection.required_ppe}
 
 
-@router.post("/{inspection_id}/image", response_model=InspectionOut, dependencies=[Depends(require_device)])
+@router.post("/{inspection_id}/image", response_model=InspectionOut, dependencies=[Depends(require_device_or_admin)])
 async def upload_image(
     inspection_id: int, request: Request, db: Session = Depends(get_db),
     provider: VisionProvider = Depends(get_vision_provider),
@@ -86,19 +86,21 @@ async def upload_image(
     inspection = find_inspection(db, inspection_id)
     if inspection.status != "pending":
         raise HTTPException(409, "Inspeção não está pendente")
-    if request.headers.get("content-type", "").split(";")[0] != "image/jpeg":
-        raise HTTPException(415, "Envie bytes JPEG com Content-Type: image/jpeg")
-    image = bytearray()
-    try:
-        async for chunk in request.stream():
-            image.extend(chunk)
-            if len(image) > settings.max_image_bytes:
-                raise HTTPException(413, "Imagem excede o limite configurado")
-    except (ClientDisconnect, RuntimeError):
-        raise HTTPException(400, "Upload interrompido") from None
-    validate_jpeg(bytes(image))
+    image = await read_jpeg_request(request)
     cleanup_images()
-    return inspection_view(process_inspection(db, inspection, bytes(image), provider))
+    from ..services.dev_images import store_original, store_annotated
+    try:
+        store_original(inspection, image)
+    except (OSError, ValueError) as exc:
+        logger.warning("Não foi possível registrar imagem de debug: %s", exc)
+    try:
+        processed = process_inspection(db, inspection, image, provider)
+        return inspection_view(processed)
+    finally:
+        try:
+            store_annotated(inspection.id, inspection.annotated_image_path)
+        except OSError as exc:
+            logger.warning("Não foi possível registrar imagem anotada de debug: %s", exc)
 
 
 @router.get("/{inspection_id}/image/annotated", dependencies=[Depends(require_admin_or_device)])

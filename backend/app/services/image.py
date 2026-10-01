@@ -3,7 +3,8 @@ from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
+from starlette.requests import ClientDisconnect
 
 from ..config import settings
 
@@ -20,6 +21,22 @@ def validate_jpeg(data: bytes) -> None:
             image.verify()
     except (UnidentifiedImageError, OSError, ValueError):
         raise HTTPException(422, "Imagem JPEG inválida") from None
+
+
+async def read_jpeg_request(request: Request) -> bytes:
+    if request.headers.get("content-type", "").split(";")[0] != "image/jpeg":
+        raise HTTPException(415, "Envie bytes JPEG com Content-Type: image/jpeg")
+    image = bytearray()
+    try:
+        async for chunk in request.stream():
+            image.extend(chunk)
+            if len(image) > settings.max_image_bytes:
+                raise HTTPException(413, "Imagem excede o limite configurado")
+    except (ClientDisconnect, RuntimeError):
+        raise HTTPException(400, "Upload interrompido") from None
+    data = bytes(image)
+    validate_jpeg(data)
+    return data
 
 
 def cleanup_images() -> None:

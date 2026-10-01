@@ -10,7 +10,8 @@ from fastapi.staticfiles import StaticFiles
 from .database import Base, engine
 from .models import Device, Employee, PPERule  # register tables
 from .config import settings
-from .routes import auth, dashboard, devices, employees, inspections, ppe_rules
+from .routes import auth, dashboard, dev, devices, employees, inspections, ppe_rules
+from .services.dev_mqtt import debug_mqtt_monitor
 
 logger = logging.getLogger(__name__)
 
@@ -21,12 +22,16 @@ async def lifespan(app: FastAPI):
     if settings.seed_demo:
         from .seed import seed
         seed()
-    yield
+    debug_mqtt_monitor.start()
+    try:
+        yield
+    finally:
+        debug_mqtt_monitor.stop()
 
 
 app = FastAPI(title="SafeBox EPI API", lifespan=lifespan)
 for router in (auth.router, employees.router, ppe_rules.router, devices.router,
-               inspections.router, dashboard.router):
+               inspections.router, dashboard.router, dev.router):
     app.include_router(router)
 
 

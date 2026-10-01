@@ -1,4 +1,5 @@
 from io import BytesIO
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,6 +26,9 @@ def client(tmp_path, monkeypatch):
 
     app.dependency_overrides[get_db] = test_db
     app.dependency_overrides[get_vision_provider] = lambda: MockVisionProvider(["helmet", "vest", "glasses"])
+    monkeypatch.setattr("app.services.dev_images.DEBUG_DIR", tmp_path / "debug-images")
+    monkeypatch.setattr("app.services.dev_mqtt.debug_mqtt_monitor.start", lambda: None)
+    monkeypatch.setattr("app.services.dev_mqtt.debug_mqtt_monitor.stop", lambda: None)
     monkeypatch.setattr("app.services.inspection.publish", lambda *_: True)
     monkeypatch.setattr("app.routes.devices.publish", lambda *_: True)
     with TestClient(app) as test_client:
@@ -186,3 +190,72 @@ def test_result_without_annotation_and_mqtt_outage(client, auth, device, monkeyp
     assert result.json()["annotated_image_url"] is None
     assert client.get(f"/api/inspections/{inspection_id}/image/annotated", headers=device).status_code == 404
     assert client.get(f"/api/inspections/{inspection_id}", headers=auth).json()["status"] == "compliant"
+
+
+def test_dev_images_and_overview(client, auth, device):
+    setup_worker(client, auth, device)
+    add_rule(client, auth, ["helmet"])
+    created = client.post("/api/inspections", headers=auth, json={
+        "device_id": "safebox-01", "nfc_id": "ABC123",
+    })
+    assert created.status_code == 201
+    image_id = created.json()["inspection_id"]
+    uploaded = client.post(f"/api/inspections/{image_id}/image",
+                           headers={**auth, "Content-Type": "image/jpeg"}, content=jpeg())
+    assert uploaded.status_code == 200
+    assert client.get("/api/dev/images").status_code == 401
+    listing = client.get("/api/dev/images", headers=auth)
+    assert listing.status_code == 200
+    assert listing.json()[0]["inspection_id"] == image_id
+    details = client.get(f"/api/dev/images/{image_id}/details", headers=auth).json()
+    assert (details["width"], details["height"]) == (320, 240)
+    assert details["size_bytes"] == len(jpeg())
+    assert details["detections"][0]["label"] == "helmet"
+    assert details["status"] == "compliant"
+    assert client.get(f"/api/dev/images/{image_id}", headers=auth).content.startswith(b"\xff\xd8")
+    assert client.get(f"/api/dev/images/{image_id}/annotated", headers=auth).status_code == 200
+    overview = client.get("/api/dev/overview", headers=auth).json()
+    assert overview["database_ok"] is True
+    assert overview["image_count"] == 1
+    assert overview["vision_provider"] == "MockVisionProvider"
+    assert client.delete("/api/dev/images", headers=auth).json()["deleted"] == 1
+    assert client.get(f"/api/dev/images/{image_id}", headers=auth).status_code == 404
+
+
+def test_manual_vision_and_mqtt_publish(client, auth, monkeypatch):
+    analyzed = client.post("/api/dev/vision/analyze", headers={**auth, "Content-Type": "image/jpeg"}, content=jpeg())
+    assert analyzed.status_code == 200
+    assert analyzed.json()["detections"][0]["label"] == "helmet"
+    assert analyzed.json()["annotated_image_base64"]
+    invalid = client.post("/api/dev/vision/analyze", headers={**auth, "Content-Type": "image/jpeg"}, content=b"broken")
+    assert invalid.status_code == 422
+    sent = []
+    monkeypatch.setattr("app.routes.dev.publish", lambda topic, payload: sent.append((topic, payload)) or True)
+    response = client.post("/api/dev/mqtt/publish", headers=auth, json={
+        "topic": "safebox/safebox-01/test", "payload": '{"message":"teste"}',
+    })
+    assert response.status_code == 200
+    assert sent == [("safebox/safebox-01/test", '{"message":"teste"}')]
+    assert client.post("/api/dev/mqtt/publish", headers=auth,
+                       json={"topic": "safebox/#", "payload": "bad"}).status_code == 422
+
+
+def test_debug_image_limit_keeps_newest_capture(client, auth, device, monkeypatch):
+    from app.config import settings
+    import app.services.dev_images as dev_images
+
+    monkeypatch.setattr(dev_images, "settings", replace(settings, dev_max_images=1))
+    setup_worker(client, auth, device)
+    add_rule(client, auth, ["helmet"])
+    ids = []
+    for _ in range(2):
+        created = client.post("/api/inspections", headers=device, json={
+            "device_id": "safebox-01", "nfc_id": "ABC123",
+        })
+        image_id = created.json()["inspection_id"]
+        ids.append(image_id)
+        assert client.post(f"/api/inspections/{image_id}/image",
+                           headers={**device, "Content-Type": "image/jpeg"}, content=jpeg()).status_code == 200
+    assert [item["inspection_id"] for item in client.get("/api/dev/images", headers=auth).json()] == [ids[1]]
+    assert client.get(f"/api/dev/images/{ids[0]}", headers=auth).status_code == 404
+    assert client.get(f"/api/inspections/{ids[0]}", headers=auth).status_code == 200

@@ -17,6 +17,9 @@ class Settings:
     device_online_seconds: int = int(os.getenv("DEVICE_ONLINE_SECONDS", "120"))
     max_image_bytes: int = int(os.getenv("MAX_IMAGE_BYTES", str(5 * 1024 * 1024)))
     seed_demo: bool = os.getenv("SEED_DEMO", "false").lower() == "true"
+    dev_mqtt_log_limit: int = max(1, int(os.getenv("DEV_MQTT_LOG_LIMIT", "200")))
+    dev_max_images: int = max(1, int(os.getenv("DEV_MAX_IMAGES", "20")))
+    dev_image_retention_minutes: int = max(1, int(os.getenv("DEV_IMAGE_RETENTION_MINUTES", "10")))
 
 
 settings = Settings()

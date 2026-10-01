@@ -43,3 +43,15 @@ def require_admin_or_device(
     if x_device_key is not None and hmac.compare_digest(x_device_key, settings.device_key):
         return
     require_admin(credentials)
+
+
+def require_device_or_admin(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    x_device_key: str | None = Header(default=None),
+):
+    if x_device_key is not None and hmac.compare_digest(x_device_key, settings.device_key):
+        return
+    if credentials is not None:
+        require_admin(credentials)
+        return
+    raise HTTPException(401, "Chave do dispositivo inválida")
