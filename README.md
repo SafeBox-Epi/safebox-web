@@ -21,6 +21,7 @@ backend/app/       API, modelos, schemas, serviços e VisionProvider
 backend/tests/     testes da API e do fluxo de inspeção
 frontend/src/      páginas, componentes, serviços e hooks React
 scripts/           simulador HTTP/MQTT do ESP
+docs/              guia de integração do firmware ESP32-S3
 mosquitto/         configuração do broker
 data/              SQLite e imagens anotadas temporárias
 Dockerfile         build multi-stage
@@ -45,6 +46,8 @@ Credenciais iniciais de desenvolvimento: **admin / admin**. Chave inicial do ESP
 `SEED_DEMO=true` cria, de modo idempotente, o dispositivo `safebox-01`, Lucas (`ABC123`), Marina (`DEF456`), Rafael (`GHI789`) e duas regras. Desative com `SEED_DEMO=false` se quiser começar vazio. Após mudar valores do `.env`, recrie o app com `docker compose up -d --build`. Para acompanhar logs: `docker compose logs -f app`. Para parar: `docker compose down` (os dados permanecem em `./data`).
 
 ## Fluxo da inspeção
+
+Para implementar o firmware, consulte o [guia detalhado de integração do ESP32-S3](docs/esp32-integration.md), que traz a ordem das chamadas, headers, payloads, tópicos MQTT e recuperação de falhas.
 
 1. O ESP envia `POST /api/devices/{device_id}/heartbeat` com `X-Device-Key`. O heartbeat registra/atualiza o dispositivo e publica `safebox/{device_id}/status`.
 2. O ESP envia `POST /api/inspections` com `{ "device_id": "safebox-01", "nfc_id": "ABC123" }` e `X-Device-Key`. A API localiza colaborador ativo e a regra mais específica (função + setor, depois função ou setor), registra uma inspeção `pending` e devolve `inspection_id`.
