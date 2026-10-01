@@ -10,7 +10,7 @@ ESP32 ───── HTTP ──► safebox-app
 ESP32 ◄──── MQTT ─── Mosquitto ◄──── safebox-app
 ```
 
-O Docker Compose contém somente `app` e `mosquitto`. A imagem do aplicativo usa build multi-stage: Node compila React/Vite, Python executa FastAPI e serve os arquivos prontos. SQLite fica em `data/safebox.db`, persistido pelo bind mount `./data:/app/data`. A imagem original é processada em memória; somente a imagem anotada pode ser gravada por alguns minutos em `data/annotated`.
+O Docker Compose contém somente `app` e `mosquitto`. A imagem do aplicativo usa build multi-stage: Node compila React/Vite, Python executa FastAPI e serve os arquivos prontos. SQLite fica em `data/safebox.db`, persistido pelo bind mount `./data:/app/data`. Para diagnóstico do ESP, as últimas imagens originais e processadas ficam temporariamente em `data/debug-images/`; elas não entram no SQLite.
 
 Tecnologias: React, TypeScript, Vite, Tailwind CSS, componentes locais no padrão shadcn/ui, FastAPI, SQLAlchemy, Pydantic, SQLite, paho-mqtt, Eclipse Mosquitto, Pillow (somente mock e validação de JPEG).
 
@@ -52,7 +52,18 @@ Credenciais iniciais de desenvolvimento: **admin / admin**. Chave inicial do ESP
 4. O resultado persiste no SQLite antes da publicação MQTT no tópico `safebox/{device_id}/inspection/result`. O payload contém `inspection_id`, `status`, `missing_ppe` e `annotated_image_url` (ou `null`). Falha do broker é registrada em log e não apaga a inspeção.
 5. Se houver imagem anotada, o ESP pode fazer `GET /api/inspections/{id}/image/annotated` com `X-Device-Key`. A resposta é `image/jpeg`. A ausência ou expiração da imagem retorna 404 e não altera o resultado.
 
-Rotas administrativas (listas, CRUD, dashboard) exigem `Authorization: Bearer <JWT>`. `POST /api/auth/login` fornece o token. A consulta NFC e os detalhes/imagem da inspeção aceitam JWT ou chave do dispositivo. As rotas HTTP de escrita do ESP exigem a chave. O dashboard mostra o estado online se o último heartbeat ocorreu nos últimos `DEVICE_ONLINE_SECONDS` (padrão: 120 s).
+## Área de desenvolvimento
+
+O menu **Desenvolvimento** está sempre disponível para administradores autenticados:
+
+- `/dev`: saúde do backend, SQLite, MQTT e VisionProvider; dispositivos, inspeção e atividade recente. Atualiza a cada 5 segundos.
+- `/dev/images`: galeria dos JPEGs realmente enviados à API, comparação entre original e anotado, resolução, tamanho, detecções e bounding boxes. Também aceita um JPEG local para executar apenas o VisionProvider.
+- `/dev/mqtt`: conexão com o broker, buffer de mensagens em `safebox/#`, payload formatado e publicação manual. Atualiza a cada 2 segundos.
+- `/dev/inspection`: cria e envia uma inspeção pelo navegador usando `POST /api/inspections` e `POST /api/inspections/{id}/image`, as mesmas rotas usadas pelo ESP. O JWT administrativo autoriza essas duas rotas; o ESP usa `X-Device-Key`.
+
+As APIs `/api/dev/*` exigem JWT administrativo. O buffer MQTT mantém até `DEV_MQTT_LOG_LIMIT` mensagens em memória (padrão: 200). Os JPEGs de debug ficam em `data/debug-images/` por até `DEV_IMAGE_RETENTION_MINUTES` minutos (padrão: 10) e limitados a `DEV_MAX_IMAGES` capturas (padrão: 20). A limpeza ocorre em novas capturas e consultas. `DELETE /api/dev/images` limpa somente esse buffer de imagens; inspeções e detecções no banco permanecem.
+
+Rotas administrativas (listas, CRUD, dashboard e desenvolvimento) exigem `Authorization: Bearer <JWT>`. `POST /api/auth/login` fornece o token. A consulta NFC e os detalhes/imagem da inspeção aceitam JWT ou chave do dispositivo. A criação e o upload da inspeção aceitam a chave do ESP ou o JWT administrativo para os testes pelo navegador. O heartbeat exige a chave. O dashboard mostra o estado online se o último heartbeat ocorreu nos últimos `DEVICE_ONLINE_SECONDS` (padrão: 120 s).
 
 Há uma única inspeção `pending` ou `processing` por dispositivo, protegida por índice parcial no SQLite. Um segundo início recebe HTTP 409. Upload inválido permanece pendente e pode ser tentado de novo. Uma falha do VisionProvider registra a inspeção como `error`.
 
@@ -101,7 +112,7 @@ Implemente uma classe em `backend/app/vision/` que herde `VisionProvider` e rece
 
 - Autenticação tem apenas uma conta administrativa vinda do ambiente, sem recuperação de senha ou permissões por usuário.
 - O MQTT usa conexão simples e publicação *best effort*, sem fila para reenviar resultados após indisponibilidade. O estado final permanece consultável por HTTP.
-- A limpeza das imagens anotadas ocorre em novos uploads e consultas de imagem; não há tarefa periódica. `IMAGE_RETENTION_MINUTES` controla a expiração, e a consulta expirada retorna 404.
+- A limpeza das imagens anotadas e de debug ocorre em novos uploads e consultas; não há tarefa periódica. `IMAGE_RETENTION_MINUTES` controla a imagem da inspeção, enquanto `DEV_IMAGE_RETENTION_MINUTES` controla as cópias de diagnóstico. Consultas expiradas retornam 404.
 - O histórico da API limita listagens a 500 inspeções; não há paginação avançada ou migrations. Alterações futuras no esquema SQLite precisarão de migração manual.
 - O Compose expõe HTTP sem TLS e MQTT anônimo, adequados apenas a desenvolvimento/rede controlada. Para produção, configure proxy HTTPS e acesso restrito ao broker.
 - `MockVisionProvider` retorna detecções configuradas e desenha caixas ilustrativas; não analisa EPIs reais.
