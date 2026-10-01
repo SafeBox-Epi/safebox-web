@@ -1,1 +1,107 @@
-# safebox-web
+# SafeBox EPI
+
+Aplicação web para uma estação ESP32-S3 que verifica Equipamentos de Proteção Individual (EPIs). O ESP lê o crachá NFC, envia uma foto por HTTP e recebe o resultado por MQTT. A visão computacional apenas detecta objetos; o backend compara as detecções com a regra aplicável e decide a conformidade.
+
+## Arquitetura
+
+```text
+Navegador ── HTTP ──► safebox-app (FastAPI + React compilado + SQLite + VisionProvider)
+ESP32 ───── HTTP ──► safebox-app
+ESP32 ◄──── MQTT ─── Mosquitto ◄──── safebox-app
+```
+
+O Docker Compose contém somente `app` e `mosquitto`. A imagem do aplicativo usa build multi-stage: Node compila React/Vite, Python executa FastAPI e serve os arquivos prontos. SQLite fica em `data/safebox.db`, persistido pelo bind mount `./data:/app/data`. A imagem original é processada em memória; somente a imagem anotada pode ser gravada por alguns minutos em `data/annotated`.
+
+Tecnologias: React, TypeScript, Vite, Tailwind CSS, componentes locais no padrão shadcn/ui, FastAPI, SQLAlchemy, Pydantic, SQLite, paho-mqtt, Eclipse Mosquitto, Pillow (somente mock e validação de JPEG).
+
+## Estrutura
+
+```text
+backend/app/       API, modelos, schemas, serviços e VisionProvider
+backend/tests/     testes da API e do fluxo de inspeção
+frontend/src/      páginas, componentes, serviços e hooks React
+scripts/           simulador HTTP/MQTT do ESP
+mosquitto/         configuração do broker
+data/              SQLite e imagens anotadas temporárias
+Dockerfile         build multi-stage
+compose.yaml       aplicativo + broker
+```
+
+## Início rápido
+
+1. Copie `.env.example` para `.env` e altere **ADMIN_PASSWORD**, **JWT_SECRET** e **DEVICE_KEY** antes de expor o serviço na rede. `ADMIN_USERNAME` também pode ser alterado. O Compose lê `.env`; as demais variáveis têm padrões no arquivo Compose.
+2. Execute:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+3. Acesse o dashboard em **http://localhost:8000** e a documentação Swagger em **http://localhost:8000/docs**.
+
+Se a porta 8000 estiver ocupada, defina `APP_PORT=18000` no `.env` e acesse `http://localhost:18000`.
+
+Credenciais iniciais de desenvolvimento: **admin / admin**. Chave inicial do ESP: **change-device-key**. São valores de demonstração; troque-os no `.env`. O broker MQTT escuta na porta `1883` e permite acesso anônimo no MVP; use apenas em rede confiável ou proteja a exposição da porta no deploy.
+
+`SEED_DEMO=true` cria, de modo idempotente, o dispositivo `safebox-01`, Lucas (`ABC123`), Marina (`DEF456`), Rafael (`GHI789`) e duas regras. Desative com `SEED_DEMO=false` se quiser começar vazio. Após mudar valores do `.env`, recrie o app com `docker compose up -d --build`. Para acompanhar logs: `docker compose logs -f app`. Para parar: `docker compose down` (os dados permanecem em `./data`).
+
+## Fluxo da inspeção
+
+1. O ESP envia `POST /api/devices/{device_id}/heartbeat` com `X-Device-Key`. O heartbeat registra/atualiza o dispositivo e publica `safebox/{device_id}/status`.
+2. O ESP envia `POST /api/inspections` com `{ "device_id": "safebox-01", "nfc_id": "ABC123" }` e `X-Device-Key`. A API localiza colaborador ativo e a regra mais específica (função + setor, depois função ou setor), registra uma inspeção `pending` e devolve `inspection_id`.
+3. O ESP envia bytes JPEG para `POST /api/inspections/{id}/image`, com `Content-Type: image/jpeg` e `X-Device-Key`. O limite padrão é 5 MiB (`MAX_IMAGE_BYTES`). A API valida o JPEG, chama `VisionProvider.analyze`, salva detecções e calcula EPIs ausentes. Só o backend define `compliant` ou `non_compliant`.
+4. O resultado persiste no SQLite antes da publicação MQTT no tópico `safebox/{device_id}/inspection/result`. O payload contém `inspection_id`, `status`, `missing_ppe` e `annotated_image_url` (ou `null`). Falha do broker é registrada em log e não apaga a inspeção.
+5. Se houver imagem anotada, o ESP pode fazer `GET /api/inspections/{id}/image/annotated` com `X-Device-Key`. A resposta é `image/jpeg`. A ausência ou expiração da imagem retorna 404 e não altera o resultado.
+
+Rotas administrativas (listas, CRUD, dashboard) exigem `Authorization: Bearer <JWT>`. `POST /api/auth/login` fornece o token. A consulta NFC e os detalhes/imagem da inspeção aceitam JWT ou chave do dispositivo. As rotas HTTP de escrita do ESP exigem a chave. O dashboard mostra o estado online se o último heartbeat ocorreu nos últimos `DEVICE_ONLINE_SECONDS` (padrão: 120 s).
+
+Há uma única inspeção `pending` ou `processing` por dispositivo, protegida por índice parcial no SQLite. Um segundo início recebe HTTP 409. Upload inválido permanece pendente e pode ser tentado de novo. Uma falha do VisionProvider registra a inspeção como `error`.
+
+## Simulador do ESP
+
+Com Python 3.12, instale as dependências e rode:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r backend/requirements-dev.txt
+.venv/bin/python scripts/simulate_esp.py --key SUA_DEVICE_KEY
+```
+
+O script envia heartbeat, cria inspeção com NFC `ABC123`, gera um JPEG, envia a imagem, mostra o JSON e salva `annotated-simulation.jpg` se disponível. Use `--image foto.jpg` para uma foto própria, `--nfc DEF456`, `--device safebox-01`, `--url http://HOST:8000` e `--output resultado.jpg` para personalizar. Com `--mqtt`, ele também se inscreve antes do upload e mostra a mensagem recebida; `--mqtt-host` e `--mqtt-port` configuram o broker.
+
+O mock detecta `helmet,vest` por padrão, logo Lucas fica **não conforme** por falta de `glasses`. Para testar conformidade, defina `MOCK_DETECTED_PPE=helmet,vest,glasses` no `.env` e recrie o app.
+
+## Desenvolvimento sem Docker
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r backend/requirements-dev.txt
+PYTHONPATH=backend SEED_DEMO=true .venv/bin/uvicorn app.main:app --reload
+```
+
+Em outro terminal:
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Vite serve em `http://localhost:5173` e encaminha `/api` para a API local. Para testar:
+
+```bash
+PYTHONPATH=backend .venv/bin/pytest -q backend/tests
+cd frontend && npm run build
+```
+
+## Substituir o modelo de visão
+
+Implemente uma classe em `backend/app/vision/` que herde `VisionProvider` e receba **bytes JPEG** em `analyze(image)`. Retorne `VisionResult` com uma lista de `VisionDetection(label, confidence, bbox)`; `annotated_image` é opcional e, quando presente, deve ser JPEG. Use os mesmos rótulos de EPI configurados nas regras. Registre a classe em `backend/app/vision/factory.py` e selecione-a por `VISION_PROVIDER`. Rotas, banco, regras e MQTT não precisam mudar. O modelo não deve determinar conformidade.
+
+## Limitações atuais
+
+- Autenticação tem apenas uma conta administrativa vinda do ambiente, sem recuperação de senha ou permissões por usuário.
+- O MQTT usa conexão simples e publicação *best effort*, sem fila para reenviar resultados após indisponibilidade. O estado final permanece consultável por HTTP.
+- A limpeza das imagens anotadas ocorre em novos uploads e consultas de imagem; não há tarefa periódica. `IMAGE_RETENTION_MINUTES` controla a expiração, e a consulta expirada retorna 404.
+- O histórico da API limita listagens a 500 inspeções; não há paginação avançada ou migrations. Alterações futuras no esquema SQLite precisarão de migração manual.
+- O Compose expõe HTTP sem TLS e MQTT anônimo, adequados apenas a desenvolvimento/rede controlada. Para produção, configure proxy HTTPS e acesso restrito ao broker.
+- `MockVisionProvider` retorna detecções configuradas e desenha caixas ilustrativas; não analisa EPIs reais.

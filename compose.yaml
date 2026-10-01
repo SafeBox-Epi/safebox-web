@@ -1,0 +1,33 @@
+services:
+  app:
+    build: .
+    container_name: safebox-app
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///./data/safebox.db}
+      MQTT_HOST: ${MQTT_HOST:-mosquitto}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      VISION_PROVIDER: ${VISION_PROVIDER:-mock}
+      MOCK_DETECTED_PPE: ${MOCK_DETECTED_PPE:-helmet,vest}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+      JWT_SECRET: ${JWT_SECRET:-change-me}
+      DEVICE_KEY: ${DEVICE_KEY:-change-device-key}
+      IMAGE_RETENTION_MINUTES: ${IMAGE_RETENTION_MINUTES:-5}
+      DEVICE_ONLINE_SECONDS: ${DEVICE_ONLINE_SECONDS:-120}
+      SEED_DEMO: ${SEED_DEMO:-true}
+    depends_on:
+      - mosquitto
+    restart: unless-stopped
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: safebox-mosquitto
+    ports:
+      - "${MQTT_PUBLIC_PORT:-1883}:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    restart: unless-stopped

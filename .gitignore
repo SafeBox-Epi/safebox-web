@@ -209,6 +209,13 @@ tempCodeRunnerFile.py
 # PyPI configuration file
 .pypirc
 
+# SafeBox local data and frontend output
+data/*
+!data/.gitkeep
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+
 # Marimo
 marimo/_static/
 marimo/_lsp/
