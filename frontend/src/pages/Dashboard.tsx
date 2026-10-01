@@ -1,29 +1,36 @@
-import { Activity, ArrowRight, CheckCircle2, Cpu, ShieldAlert, TrendingUp } from 'lucide-react'
+import { ArrowRight, RefreshCw } from 'lucide-react'
 import { Card } from '../components/ui/card'
+import { Button } from '../components/ui/button'
 import { StatusBadge } from '../components/StatusBadge'
 import { useLoad } from '../hooks/useLoad'
-import { dateTime } from '../services/api'
-import type { Inspection, Summary } from '../types'
+import { dateTime, timeAgo } from '../services/api'
+import type { Device, Inspection, Summary } from '../types'
 
-export function Dashboard({ navigate }: { navigate: (page: string) => void }) {
+export function Dashboard({ navigate }: { navigate: (path: string) => void }) {
   const summary = useLoad<Summary>('/dashboard/summary')
   const inspections = useLoad<Inspection[]>('/inspections')
+  const devices = useLoad<Device[]>('/devices')
   const stats = summary.data
-  const cards = [
-    { label: 'Total de inspeções', value: stats?.total_inspections ?? '—', icon: Activity, color: 'text-blue-600', bg: 'bg-blue-50' },
-    { label: 'Conformes', value: stats?.compliant ?? '—', icon: CheckCircle2, color: 'text-emerald-600', bg: 'bg-emerald-50' },
-    { label: 'Não conformes', value: stats?.non_compliant ?? '—', icon: ShieldAlert, color: 'text-amber-600', bg: 'bg-amber-50' },
-    { label: 'Taxa de conformidade', value: stats ? `${stats.compliance_rate}%` : '—', icon: TrendingUp, color: 'text-brand', bg: 'bg-teal-50' },
-  ]
+  const complete = (stats?.compliant ?? 0) + (stats?.non_compliant ?? 0)
+
+  function refresh() { summary.reload(); inspections.reload(); devices.reload() }
+
   return <div className="space-y-7">
-    <div><p className="text-xs font-bold uppercase tracking-[.18em] text-brand">Visão geral</p><h1 className="mt-1 text-2xl font-extrabold sm:text-3xl">Dashboard</h1><p className="mt-1 text-sm text-muted">Acompanhe a segurança da operação em um só lugar.</p></div>
-    {(summary.error || inspections.error) && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{summary.error || inspections.error}</p>}
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{cards.map(({ label, value, icon: Icon, color, bg }) => <Card key={label} className="p-5"><div className="mb-6 flex items-center justify-between"><span className="text-sm font-medium text-muted">{label}</span><span className={`rounded-xl p-2.5 ${bg} ${color}`}><Icon size={20}/></span></div><p className="font-[Manrope] text-3xl font-extrabold text-ink">{value}</p></Card>)}</div>
-    <div className="grid gap-5 lg:grid-cols-[1fr_280px]">
-      <Card className="overflow-hidden"><div className="flex items-center justify-between border-b border-line px-6 py-5"><div><h2 className="font-bold">Inspeções recentes</h2><p className="mt-1 text-xs text-muted">Últimas verificações realizadas</p></div><button onClick={() => navigate('inspections')} className="flex items-center gap-1 text-sm font-semibold text-brand hover:underline">Ver todas <ArrowRight size={15}/></button></div>
-        <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-muted"><tr><th className="px-6 py-3">Colaborador</th><th className="px-6 py-3">Data</th><th className="px-6 py-3">Dispositivo</th><th className="px-6 py-3">Status</th></tr></thead><tbody className="divide-y divide-line">{inspections.data?.slice(0, 6).map(item => <tr key={item.id} className="hover:bg-slate-50"><td className="px-6 py-4 font-medium">{item.employee.name}</td><td className="whitespace-nowrap px-6 py-4 text-muted">{dateTime(item.timestamp)}</td><td className="px-6 py-4 text-muted">{item.device.device_id}</td><td className="px-6 py-4"><StatusBadge status={item.status}/></td></tr>)}{!inspections.loading && !inspections.data?.length && <tr><td colSpan={4} className="px-6 py-10 text-center text-muted">Nenhuma inspeção registrada.</td></tr>}</tbody></table></div>
-      </Card>
-      <Card className="p-6"><div className="mb-6 flex items-center gap-3"><span className="rounded-xl bg-teal-50 p-2.5 text-brand"><Cpu size={21}/></span><div><h2 className="font-bold">Dispositivos</h2><p className="text-xs text-muted">Estado atual da rede</p></div></div><div className="space-y-4"><div className="flex items-center justify-between border-b border-line pb-4"><span className="text-sm text-muted">Online</span><span className="text-xl font-bold text-emerald-700">{stats?.devices_online ?? '—'}</span></div><div className="flex items-center justify-between"><span className="text-sm text-muted">Offline</span><span className="text-xl font-bold text-slate-500">{stats?.devices_offline ?? '—'}</span></div></div><button onClick={() => navigate('devices')} className="mt-9 flex items-center gap-1 text-sm font-semibold text-brand hover:underline">Ver dispositivos <ArrowRight size={15}/></button></Card>
+    <div className="flex flex-wrap items-end justify-between gap-4">
+      <div><h1 className="text-2xl font-bold tracking-tight">Visão geral</h1><p className="mt-1 text-sm text-muted">Inspeções de EPI e estações SafeBox registradas no sistema.</p></div>
+      <Button variant="outline" onClick={refresh}><RefreshCw size={16} /> Atualizar dados</Button>
+    </div>
+    {(summary.error || inspections.error || devices.error) && <p role="alert" className="rounded-md bg-red-50 p-3 text-sm text-red-800">{summary.error || inspections.error || devices.error}</p>}
+    <Card className="overflow-hidden">
+      <div className="grid gap-8 p-6 md:grid-cols-[260px_minmax(0,1fr)] md:p-8">
+        <div><p className="text-sm font-semibold text-muted">Taxa de conformidade</p><p className="mt-2 text-5xl font-bold tracking-tight tabular-nums text-ink">{stats ? `${stats.compliance_rate}%` : '—'}</p><p className="mt-2 text-xs text-muted">{complete} inspeções concluídas</p></div>
+        <div className="flex flex-col justify-center"><div className="flex justify-between gap-4 text-sm"><span className="font-semibold text-emerald-800">Conformes · {stats?.compliant ?? '—'}</span><span className="font-semibold text-amber-800">Não conformes · {stats?.non_compliant ?? '—'}</span></div><div role="img" aria-label={`${stats?.compliant ?? 0} conformes de ${complete} inspeções concluídas`} className="mt-3 flex h-3 overflow-hidden rounded-sm bg-amber-200"><div className="bg-emerald-700" style={{ width: `${stats?.compliance_rate ?? 0}%` }} /></div><p className="mt-3 text-xs text-muted">A taxa considera apenas inspeções concluídas.</p></div>
+      </div>
+      <div className="grid grid-cols-2 border-t border-line bg-[#fafcfb] sm:grid-cols-4"><div className="border-r border-line px-6 py-5"><p className="text-xs text-muted">Inspeções totais</p><p className="mt-1 text-xl font-bold tabular-nums">{stats?.total_inspections ?? '—'}</p></div><div className="border-r border-line px-6 py-5"><p className="text-xs text-muted">Conformes</p><p className="mt-1 text-xl font-bold tabular-nums">{stats?.compliant ?? '—'}</p></div><div className="border-r border-line px-6 py-5"><p className="text-xs text-muted">Não conformes</p><p className="mt-1 text-xl font-bold tabular-nums">{stats?.non_compliant ?? '—'}</p></div><div className="px-6 py-5"><p className="text-xs text-muted">Estações online</p><p className="mt-1 text-xl font-bold tabular-nums">{stats?.devices_online ?? '—'}<span className="ml-2 text-sm font-normal text-muted">/ {(stats?.devices_online ?? 0) + (stats?.devices_offline ?? 0)}</span></p></div></div>
+    </Card>
+    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_310px]">
+      <section className="min-w-0"><div className="mb-3 flex items-center justify-between gap-3"><h2 className="font-semibold">Últimas inspeções</h2><button onClick={() => navigate('/inspections')} className="inline-flex items-center gap-1 text-sm font-semibold text-brand hover:underline">Ver histórico <ArrowRight size={15} /></button></div><Card className="overflow-x-auto"><table className="data-table w-full min-w-[580px] text-left text-sm"><thead><tr><th className="px-5 py-3">Colaborador</th><th className="px-5 py-3">Dispositivo</th><th className="px-5 py-3">Recebida em</th><th className="px-5 py-3">Resultado</th></tr></thead><tbody>{inspections.data?.slice(0, 8).map(item => <tr key={item.id}><td className="px-5 py-3.5 font-semibold">{item.employee.name}<span className="ml-2 text-xs font-normal text-muted">#{item.id}</span></td><td className="px-5 py-3.5 font-mono text-xs">{item.device.device_id}</td><td className="whitespace-nowrap px-5 py-3.5 text-muted">{dateTime(item.timestamp)}</td><td className="px-5 py-3.5"><StatusBadge status={item.status} /></td></tr>)}{!inspections.loading && !inspections.data?.length && <tr><td colSpan={4} className="px-5 py-10 text-center text-muted">Nenhuma inspeção registrada. Use a área de desenvolvimento para testar o fluxo.</td></tr>}</tbody></table></Card></section>
+      <section className="min-w-0"><div className="mb-3 flex items-center justify-between gap-3"><h2 className="font-semibold">Estações</h2><button onClick={() => navigate('/devices')} className="inline-flex items-center gap-1 text-sm font-semibold text-brand hover:underline">Ver todas <ArrowRight size={15} /></button></div><Card className="divide-y divide-line">{devices.data?.slice(0, 6).map(device => <div key={device.id} className="flex items-center justify-between gap-3 px-5 py-4"><div className="min-w-0"><p className="truncate text-sm font-semibold">{device.name}</p><p className="mt-1 font-mono text-xs text-muted">{device.device_id} · {timeAgo(device.last_seen)}</p></div><StatusBadge status={device.status} /></div>)}{!devices.loading && !devices.data?.length && <p className="p-5 text-sm text-muted">Nenhuma estação registrou heartbeat.</p>}</Card></section>
     </div>
   </div>
 }

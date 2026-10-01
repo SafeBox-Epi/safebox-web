@@ -1,11 +1,17 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&display=swap');
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-:root { font-family: 'DM Sans', sans-serif; color: #1c2939; background: #f5f7f8; }
+:root { font-family: 'DM Sans', sans-serif; color: #202d35; background: #f4f6f4; font-synthesis: none; }
 body { margin: 0; min-width: 320px; }
-h1, h2, h3, h4 { font-family: Manrope, sans-serif; }
 button, input, select { font: inherit; }
 button { cursor: pointer; }
-*:focus-visible { outline: 2px solid #2a746c; outline-offset: 2px; }
+::selection { background: #b8dbd2; color: #142431; }
+*:focus-visible { outline: 2px solid #176c63; outline-offset: 2px; }
+input, select { caret-color: #176c63; }
+table { font-variant-numeric: tabular-nums; }
+.data-table thead { background: #f7f9f8; }
+.data-table th { white-space: nowrap; font-size: .68rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #53636b; }
+.data-table tbody tr { border-top: 1px solid #e7ecea; }
+.data-table tbody tr:hover { background: #f8faf9; }

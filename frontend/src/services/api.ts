@@ -22,5 +22,22 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   return response.status === 204 ? undefined as T : response.json()
 }
 
+export async function apiBlob(path: string): Promise<Blob> {
+  const response = await fetch(path.startsWith('/api/') ? path : `${API}${path}`, {
+    headers: { Authorization: `Bearer ${getToken()}` },
+  })
+  if (!response.ok) throw new Error('Imagem não disponível ou expirada.')
+  return response.blob()
+}
+
 export const json = (value: unknown) => JSON.stringify(value)
 export const dateTime = (value: string | null) => value ? new Date(value.endsWith('Z') || value.includes('+') ? value : `${value}Z`).toLocaleString('pt-BR') : '—'
+export function timeAgo(value: string | null): string {
+  if (!value) return 'Sem registro'
+  const timestamp = new Date(value.endsWith('Z') || value.includes('+') ? value : `${value}Z`).getTime()
+  const seconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000))
+  if (seconds < 60) return `há ${seconds} s`
+  if (seconds < 3600) return `há ${Math.floor(seconds / 60)} min`
+  if (seconds < 86400) return `há ${Math.floor(seconds / 3600)} h`
+  return dateTime(value)
+}

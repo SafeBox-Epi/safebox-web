@@ -3,10 +3,10 @@ export default {
   content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: { extend: {
     colors: {
-      navy: '#0b1425', ink: '#1c2939', muted: '#64748b', line: '#e4e9ef',
-      brand: '#2a746c', canvas: '#f5f7f8',
+      navy: '#142431', ink: '#202d35', muted: '#53636b', line: '#dce4e3',
+      brand: '#176c63', canvas: '#f4f6f4',
     },
-    fontFamily: { sans: ['Inter', 'ui-sans-serif', 'system-ui'] },
+    fontFamily: { sans: ['DM Sans', 'ui-sans-serif', 'system-ui'] },
   } },
   plugins: [],
 }
