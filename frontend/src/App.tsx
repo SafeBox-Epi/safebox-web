@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  ClipboardCheck, Cpu, FlaskConical, Image, LayoutDashboard,
+  Camera, ClipboardCheck, Cpu, FlaskConical, Image, LayoutDashboard,
   LogOut, Menu, Radio, ShieldCheck, Users, X,
 } from 'lucide-react'
 import { Dashboard } from './pages/Dashboard'
@@ -13,9 +13,11 @@ import { Employees } from './pages/Employees'
 import { Inspections } from './pages/Inspections'
 import { Login } from './pages/Login'
 import { Rules } from './pages/Rules'
+import { Station } from './pages/Station'
 import { clearToken, getToken } from './services/api'
 
 const primaryNav = [
+  { path: '/station', label: 'Estação SafeBox', icon: Camera },
   { path: '/', label: 'Visão geral', icon: LayoutDashboard },
   { path: '/inspections', label: 'Inspeções', icon: ClipboardCheck },
   { path: '/employees', label: 'Colaboradores', icon: Users },
@@ -69,6 +71,8 @@ export default function App() {
   }
 
   if (!logged) return <Login onLogin={() => setLogged(true)} />
+
+  if (path === '/station') return <Station exit={() => navigate('/devices')} />
 
   const activePath = path
   const current = [...primaryNav, ...devNav].find(item => item.path === activePath)
