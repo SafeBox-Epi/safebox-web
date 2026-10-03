@@ -28,6 +28,12 @@ Dockerfile         build multi-stage
 compose.yaml       aplicativo + broker
 ```
 
+## Firmware para nossa placa
+
+O firmware Arduino para **ESP32-S3 CAM N16R8 / OV5640** está em
+[`firmware/`](firmware/README.md), com captura sob demanda, heartbeat, HTTP/MQTT
+e entrada de crachá pelo Monitor Serial para testes sem leitor NFC.
+
 ## Início rápido
 
 1. Copie `.env.example` para `.env` e altere **ADMIN_PASSWORD**, **JWT_SECRET** e **DEVICE_KEY** antes de expor o serviço na rede. `ADMIN_USERNAME` também pode ser alterado. O Compose lê `.env`; as demais variáveis têm padrões no arquivo Compose.
@@ -112,6 +118,14 @@ cd frontend && npm run build
 Implemente uma classe em `backend/app/vision/` que herde `VisionProvider` e receba **bytes JPEG** em `analyze(image)`. Retorne `VisionResult` com uma lista de `VisionDetection(label, confidence, bbox)`; `annotated_image` é opcional e, quando presente, deve ser JPEG. Use os mesmos rótulos de EPI configurados nas regras. Registre a classe em `backend/app/vision/factory.py` e selecione-a por `VISION_PROVIDER`. Rotas, banco, regras e MQTT não precisam mudar. O modelo não deve determinar conformidade.
 
 ## Limitações atuais
+
+### Estação de teste
+
+Abra `/station` após entrar no painel. Selecione o ESP online, digite um crachá cadastrado (seed: `ABC123`), posicione-se na prévia e clique em **Estou pronto**. Após três segundos, o ESP captura e envia uma foto real; a página mostra o resultado e retorna ao início após 20 segundos. O leitor NFC é simulado por digitação e a análise permanece mock. A prévia dura no máximo 30 segundos; isso não resolve o aquecimento elétrico da câmera.
+
+As sessões da estação são temporárias em RAM e exigem um único worker. Reiniciar o servidor perde sessões em andamento. Uma falha de conexão pode exigir reiniciar o posicionamento; se a captura já foi solicitada, confira o histórico antes de repetir.
+
+### Outras limitações
 
 - Autenticação tem apenas uma conta administrativa vinda do ambiente, sem recuperação de senha ou permissões por usuário.
 - O MQTT usa conexão simples e publicação *best effort*, sem fila para reenviar resultados após indisponibilidade. O estado final permanece consultável por HTTP.

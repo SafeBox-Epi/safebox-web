@@ -196,7 +196,19 @@ A resposta é `Content-Type: image/jpeg` com **bytes JPEG**, não JSON nem Base6
 
 Uma inspeção pode passar por `pending` → `processing` → `compliant`/`non_compliant` ou `error`. As mensagens de erro HTTP são JSON com o campo `detail`. Outros erros `5xx` também podem indicar indisponibilidade do backend ou banco; nesse caso, preserve o `inspection_id` conhecido e consulte o estado antes de decidir se pode repetir a etapa.
 
-**Limitação atual:** a criação não usa chave de idempotência. Se a conexão cair depois que `POST /api/inspections` criou a inspeção, mas antes que o ESP receba o ID, repetir a criação pode retornar `409` sem informar o ID existente. O backend também não expira automaticamente inspeções `pending` ou `processing`. Um administrador pode localizar o ID em **Inspeções** e usá-lo para retomar o upload, quando possível; não dispare novas inspeções para o mesmo dispositivo enquanto esse estado persistir. Para uma rede instável, planeje uma evolução da API que permita recuperar ou cancelar a inspeção ativa pelo `device_id`.
+**Recuperação de inspeção ativa:** `GET /api/devices/{device_id}/active-inspection`,
+com `X-Device-Key` ou JWT administrativo, retorna a inspeção completa em `pending`
+ou `processing`; retorna JSON `null` quando não há nenhuma e `404` para dispositivo
+inexistente. Consulte antes de repetir a criação quando sua resposta for perdida.
+Confira `employee.nfc_id` antes de associar uma nova captura à inspeção recuperada.
+A chave de dispositivo continua global, com o mesmo escopo das demais rotas do ESP.
+
+A criação ainda não usa chave de idempotência. O índice de uma inspeção ativa por
+dispositivo e a consulta de recuperação permitem retomar o ciclo, mas não expiram
+nem cancelam automaticamente estados pendentes. Uma inspeção presa em `processing`
+após falha do servidor ainda exige intervenção administrativa.
+
+Implementação Arduino: consulte [firmware/README.md](../firmware/README.md).
 
 ## Referência de implementação e teste
 
@@ -252,3 +264,34 @@ Se `annotated_image_url` vier `null`, pule o último comando. Para reproduzir o 
 ```
 
 Adapte `--url`, `--key` e `--mqtt-host` ao ambiente. `--image foto.jpg` envia um JPEG real em vez da imagem de exemplo. O dashboard oferece `/dev` para verificar conexão, `/dev/images` para conferir o JPEG recebido e `/dev/mqtt` para inspecionar mensagens. A documentação interativa da API está em `/docs`.
+
+
+## Prévia opcional (firmware SafeBoxS3)
+
+O heartbeat aceita `preview_supported: true`. Administradores iniciam com
+`POST /api/devices/{id}/preview` (retorna `session_id`, `duration_seconds=30`) e
+param com `DELETE /api/devices/{id}/preview/{session_id}`. O ESP consulta
+`GET /api/devices/{id}/preview-command`, que retorna `null` ou a sessão e
+`remaining_ms`, e posta JPEGs em `/api/devices/{id}/preview/{session_id}/frame`.
+Upload exige chave de dispositivo; a leitura de frames exige JWT administrativo.
+GET sem frame recente retorna 204, sessão expirada retorna 410. DELETE na rota
+`preview-command` permite ao dispositivo encerrar sua prévia antes de inspecionar.
+As imagens são temporárias em RAM, limitadas a 512 KiB/frame e quatro sessões
+simultâneas; não são analisadas nem criam inspeções. Não há renovação automática.
+
+## Estação de teste `/station`
+
+O navegador autenticado cria `POST /api/station/sessions` com `device_id` e
+`nfc_id`, recebe o colaborador, EPIs exigidos e uma prévia. Ao terminar a contagem,
+envia `POST /api/station/sessions/{sid}/capture`. O ESP consulta a cada segundo
+`POST /api/station/devices/{device_id}/claim` usando sua chave. Um comando é
+entregue uma única vez: o firmware captura, executa o fluxo normal de inspeção e
+informa `inspection_id` em `POST /api/station/devices/{device_id}/sessions/{sid}/result`.
+O navegador consulta `GET /api/station/sessions/{sid}` para exibir o resultado.
+
+Cancelar antes da captura encerra a prévia sem criar inspeção. Depois da captura
+solicitada, sair da página não desfaz uma inspeção já iniciada. As sessões expiram
+após 120 segundos e ficam somente em RAM (um worker). Perda de comando ou de
+confirmação não dispara outra foto automaticamente: confira o histórico antes de
+repetir. O protótipo usa a conta administrativa; uma tela pública definitiva precisa
+de autenticação e permissões próprias da estação.
