@@ -9,6 +9,7 @@ from ..models import Detection, Device, Employee, Inspection, PPERule
 from ..vision.base import VisionProvider
 from .image import save_annotated
 from .mqtt import publish
+from . import preview
 
 
 def applicable_rule(db: Session, employee: Employee) -> PPERule | None:
@@ -40,6 +41,7 @@ def create_inspection(db: Session, device_code: str, nfc_id: str) -> Inspection:
         db.rollback()
         raise HTTPException(409, "Dispositivo já possui inspeção pendente ou em processamento") from None
     db.refresh(inspection)
+    preview.stop(device_code)
     return inspection
 
 

@@ -7,16 +7,18 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
-from ..models import Device, utcnow
+from ..models import Device, Inspection, utcnow
 from ..schemas import DeviceOut
-from ..security import require_admin, require_device
+from ..security import require_admin, require_device, require_admin_or_device
 from ..services.mqtt import publish
+from ..services import preview
 
 router = APIRouter(prefix="/api/devices", tags=["devices"])
 
 
 class HeartbeatInput(BaseModel):
     name: str | None = None
+    preview_supported: bool = False
 
 
 def device_view(device: Device) -> dict:
@@ -26,6 +28,7 @@ def device_view(device: Device) -> dict:
     online = seen is not None and (datetime.now(timezone.utc) - seen).total_seconds() <= settings.device_online_seconds
     result = DeviceOut.model_validate(device).model_dump(mode="json")
     result["status"] = "online" if online else "offline"
+    result["preview_supported"] = preview.capability(device.device_id)
     return result
 
 
@@ -50,9 +53,25 @@ def heartbeat(device_id: str, body: HeartbeatInput | None = None, db: Session = 
         db.add(device)
     elif body and body.name:
         device.name = body.name
+    preview.capability(device_id, body.preview_supported if body else False)
     device.last_seen = utcnow()
     device.status = "online"
     db.commit()
     db.refresh(device)
     publish(f"safebox/{device_id}/status", {"device_id": device_id, "status": "online"})
     return device_view(device)
+
+
+@router.get("/{device_id}/active-inspection", dependencies=[Depends(require_admin_or_device)])
+def active_inspection(device_id: str, db: Session = Depends(get_db)):
+    """Recover an interrupted device cycle, including a lost POST response."""
+    from .inspections import inspection_query, inspection_view
+
+    device = db.scalar(select(Device).where(Device.device_id == device_id))
+    if device is None:
+        raise HTTPException(404, "Dispositivo não encontrado")
+    inspection = db.scalar(inspection_query().where(
+        Inspection.device_id == device.id,
+        Inspection.status.in_(("pending", "processing")),
+    ))
+    return inspection_view(inspection) if inspection else None

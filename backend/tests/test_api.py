@@ -259,3 +259,139 @@ def test_debug_image_limit_keeps_newest_capture(client, auth, device, monkeypatc
     assert [item["inspection_id"] for item in client.get("/api/dev/images", headers=auth).json()] == [ids[1]]
     assert client.get(f"/api/dev/images/{ids[0]}", headers=auth).status_code == 404
     assert client.get(f"/api/inspections/{ids[0]}", headers=auth).status_code == 200
+
+
+def test_device_active_inspection_recovery(client, auth, device):
+    path = "/api/devices/safebox-01/active-inspection"
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers=device).status_code == 404
+    setup_worker(client, auth, device)
+    add_rule(client, auth, ["helmet"])
+    assert client.get(path, headers=device).json() is None
+    created = client.post("/api/inspections", headers=device,
+                          json={"device_id": "safebox-01", "nfc_id": "ABC123"}).json()
+    inspection_id = created["inspection_id"]
+    recovered = client.get(path, headers=device)
+    assert recovered.status_code == 200
+    assert recovered.json()["id"] == inspection_id
+    assert recovered.json()["employee"]["nfc_id"] == "ABC123"
+    assert recovered.json()["status"] == "pending"
+    assert client.get(path, headers=auth).json()["id"] == inspection_id
+    client.post("/api/devices/other-device/heartbeat", headers=device, json={})
+    assert client.get("/api/devices/other-device/active-inspection", headers=device).json() is None
+    response = client.post(f"/api/inspections/{inspection_id}/image",
+                           headers={**device, "Content-Type": "image/jpeg"}, content=jpeg())
+    assert response.status_code == 200
+    assert client.get(path, headers=device).json() is None
+
+
+def test_preview_auth_frames_and_session_isolation(client, auth, device):
+    from app.services import preview
+    preview._sessions.clear()
+    setup_worker(client, auth, device)
+    base = '/api/devices/safebox-01'
+    assert client.post(base + '/preview').status_code == 401
+    assert client.post(base + '/preview', headers=device).status_code == 401
+    assert client.post(base + '/preview', headers=auth).status_code == 409
+    client.post(base + '/heartbeat', headers=device, json={'preview_supported': True})
+    assert client.get(base, headers=auth).json()['preview_supported'] is True
+    started = client.post(base + '/preview', headers=auth)
+    assert started.status_code == 200
+    sid = started.json()['session_id']
+    path = base + '/preview/' + sid
+    assert client.post(base + '/preview', headers=auth).status_code == 409
+    assert client.get(base + '/preview-command', headers=device).json()['session_id'] == sid
+    assert client.get(path + '/frame', headers=device).status_code == 401
+    assert client.get(path + '/frame', headers=auth).status_code == 204
+    assert client.post(path + '/frame', content=jpeg(), headers={'Content-Type': 'image/jpeg'}).status_code == 401
+    uploaded = client.post(path + '/frame', content=jpeg(), headers={**device, 'Content-Type': 'image/jpeg'})
+    assert uploaded.status_code == 200
+    received = client.get(path + '/frame', headers=auth)
+    assert received.content == jpeg()
+    assert received.headers['cache-control'] == 'no-store'
+    assert client.get('/api/inspections', headers=auth).json() == []
+    client.delete(base + '/preview/wrong-session', headers=auth)
+    assert client.get(path + '/frame', headers=auth).status_code == 200
+    client.delete(path, headers=auth)
+    assert client.get(path + '/frame', headers=auth).status_code == 410
+    assert client.post(path + '/frame', content=jpeg(), headers={**device, 'Content-Type': 'image/jpeg'}).status_code == 410
+    assert client.get(base + '/preview-command', headers=device).json() is None
+
+
+def test_preview_expiry_staleness_and_inspection_interrupt(client, auth, device, monkeypatch):
+    from app.services import preview
+    preview._sessions.clear()
+    clock = [100.0]
+    monkeypatch.setattr(preview, 'monotonic', lambda: clock[0])
+    setup_worker(client, auth, device)
+    add_rule(client, auth, ['helmet'])
+    base = '/api/devices/safebox-01'
+    client.post(base + '/heartbeat', headers=device, json={'preview_supported': True})
+    sid = client.post(base + '/preview', headers=auth).json()['session_id']
+    path = base + '/preview/' + sid
+    client.post(path + '/frame', content=jpeg(), headers={**device, 'Content-Type': 'image/jpeg'})
+    clock[0] += 4
+    assert client.get(path + '/frame', headers=auth).status_code == 204
+    clock[0] += 27
+    assert client.get(path + '/frame', headers=auth).status_code == 410
+    assert client.get(base + '/preview-command', headers=device).json() is None
+    new = client.post(base + '/preview', headers=auth).json()['session_id']
+    client.post('/api/inspections', headers=device, json={'device_id': 'safebox-01', 'nfc_id': 'ABC123'})
+    assert client.get(base + '/preview/' + new + '/frame', headers=auth).status_code == 410
+    assert client.post(base + '/preview', headers=auth).status_code == 409
+    preview._sessions.clear()
+
+
+def test_station_real_capture_contract(client, auth, device):
+    from app.routes import station
+    from app.services import preview
+    station._sessions.clear(); preview._sessions.clear()
+    setup_worker(client, auth, device); add_rule(client, auth, ['helmet'])
+    client.post('/api/devices/safebox-01/heartbeat', headers=device, json={'preview_supported': True})
+    body = {'device_id': 'safebox-01', 'nfc_id': 'ABC123'}
+    assert client.post('/api/station/sessions', json=body).status_code == 401
+    assert client.post('/api/station/sessions', headers=auth, json={**body, 'nfc_id': 'UNKNOWN'}).status_code == 404
+    started = client.post('/api/station/sessions', headers=auth, json=body)
+    assert started.status_code == 200
+    s = started.json(); path = '/api/station/sessions/' + s['session_id']
+    assert client.get('/api/inspections', headers=auth).json() == []
+    assert client.post('/api/station/sessions', headers=auth, json=body).status_code == 409
+    assert client.post(path+'/capture', headers=auth).status_code == 409
+    image_path = f"/api/devices/safebox-01/preview/{s['preview_session_id']}/frame"
+    assert client.post(image_path, headers={**device, 'Content-Type':'image/jpeg'}, content=jpeg()).status_code == 200
+    assert client.post(path+'/capture', headers=auth).json()['state'] == 'requested'
+    assert client.post(path+'/capture', headers=auth).json()['state'] == 'requested'
+    claim = '/api/station/devices/safebox-01/claim'
+    assert client.post(claim).status_code == 401
+    assert client.post(claim, headers=device).json()['nfc_id'] == 'ABC123'
+    assert client.post(claim, headers=device).json() is None
+    created = client.post('/api/inspections', headers=device, json=body).json()['inspection_id']
+    client.post(f'/api/inspections/{created}/image', headers={**device, 'Content-Type':'image/jpeg'}, content=jpeg())
+    report = f"/api/station/devices/safebox-01/sessions/{s['session_id']}/result"
+    assert client.post(report, headers=device, json={'inspection_id':created}).status_code == 200
+    result = client.get(path, headers=auth).json()
+    assert result['state'] == 'done'
+    assert result['inspection']['status'] == 'compliant'
+    client.delete(path, headers=auth)
+    assert client.get(path, headers=auth).status_code == 410
+    station._sessions.clear(); preview._sessions.clear()
+
+
+def test_station_cancel_and_expire_do_not_create_inspection(client, auth, device, monkeypatch):
+    from app.routes import station
+    from app.services import preview
+    station._sessions.clear(); preview._sessions.clear()
+    setup_worker(client, auth, device); add_rule(client, auth, ['helmet'])
+    client.post('/api/devices/safebox-01/heartbeat', headers=device, json={'preview_supported':True})
+    clock = [100.0]
+    monkeypatch.setattr(station, 'monotonic', lambda: clock[0])
+    body={'device_id':'safebox-01','nfc_id':'ABC123'}
+    s=client.post('/api/station/sessions',headers=auth,json=body).json()
+    client.delete('/api/station/sessions/'+s['session_id'],headers=auth)
+    assert client.post('/api/station/devices/safebox-01/claim',headers=device).json() is None
+    s=client.post('/api/station/sessions',headers=auth,json=body).json()
+    clock[0]+=121
+    assert client.get('/api/station/sessions/'+s['session_id'],headers=auth).status_code==410
+    assert client.get('/api/devices/safebox-01/preview-command',headers=device).json() is None
+    assert client.get('/api/inspections',headers=auth).json()==[]
+    station._sessions.clear(); preview._sessions.clear()
