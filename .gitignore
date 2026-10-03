@@ -223,3 +223,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local firmware tools, credentials and compiled images
+.tools/
+firmware/**/config.h
+firmware/build/
+
+# Python's generic lib/ rule must not hide frontend source.
+!frontend/src/lib/
+!frontend/src/lib/**

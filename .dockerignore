@@ -8,3 +8,5 @@ frontend/dist
 backend/tests
 **/__pycache__
 **/.pytest_cache
+.tools
+firmware
