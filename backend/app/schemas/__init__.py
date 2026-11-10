@@ -4,6 +4,12 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 PPE_ITEMS = ("helmet", "vest", "glasses", "gloves", "boots", "mask")
+NFC_SEPARATORS = str.maketrans("", "", ":- ")
+
+
+def normalize_nfc(value: str) -> str:
+    """Canonical badge id: uppercase hex without separators (04:a3:1b:2c -> 04A31B2C)."""
+    return value.strip().translate(NFC_SEPARATORS).upper()
 
 
 class ORMModel(BaseModel):
@@ -16,6 +22,14 @@ class EmployeeInput(BaseModel):
     role: str = Field(min_length=1, max_length=100)
     sector: str = Field(min_length=1, max_length=100)
     active: bool = True
+
+    @field_validator("nfc_id")
+    @classmethod
+    def canonical_nfc(cls, value: str) -> str:
+        value = normalize_nfc(value)
+        if not value:
+            raise ValueError("Informe o identificador NFC")
+        return value
 
 
 class EmployeeOut(EmployeeInput, ORMModel):
@@ -68,6 +82,11 @@ class RuleOut(RuleInput, ORMModel):
 class InspectionCreate(BaseModel):
     device_id: str = Field(min_length=1)
     nfc_id: str = Field(min_length=1)
+
+    @field_validator("nfc_id")
+    @classmethod
+    def canonical_nfc(cls, value: str) -> str:
+        return normalize_nfc(value)
 
 
 class DetectionOut(BaseModel):

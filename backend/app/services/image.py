@@ -4,11 +4,16 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 from fastapi import HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from ..config import settings
 
 IMAGE_DIR = Path("data/annotated")
+# libjpeg zeroes every block after the scan data ends early and decodes them as flat
+# mid-gray; Pillow does not surface that warning, so the filled band is detected instead.
+MISSING_SCAN_FILL = ((128, 128),) * 3
+MISSING_SCAN_ROWS = 8
 
 
 def validate_jpeg(data: bytes) -> None:
@@ -19,8 +24,14 @@ def validate_jpeg(data: bytes) -> None:
             if image.format != "JPEG":
                 raise ValueError("Formato inválido")
             image.verify()
+        with Image.open(BytesIO(data)) as image:
+            picture = image.convert("RGB")
     except (UnidentifiedImageError, OSError, ValueError):
         raise HTTPException(422, "Imagem JPEG inválida") from None
+    width, height = picture.size
+    bottom = picture.crop((0, max(0, height - MISSING_SCAN_ROWS), width, height))
+    if bottom.getextrema() == MISSING_SCAN_FILL:
+        raise HTTPException(422, "Imagem JPEG incompleta: dados da varredura terminaram antes do fim")
 
 
 async def read_jpeg_request(request: Request) -> bytes:
@@ -35,7 +46,7 @@ async def read_jpeg_request(request: Request) -> bytes:
     except (ClientDisconnect, RuntimeError):
         raise HTTPException(400, "Upload interrompido") from None
     data = bytes(image)
-    validate_jpeg(data)
+    await run_in_threadpool(validate_jpeg, data)
     return data
 
 

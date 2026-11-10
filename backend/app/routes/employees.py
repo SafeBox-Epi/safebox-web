@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import Employee
-from ..schemas import EmployeeInput, EmployeeOut
+from ..schemas import EmployeeInput, EmployeeOut, normalize_nfc
 from ..security import require_admin, require_admin_or_device
 
 router = APIRouter(prefix="/api/employees", tags=["employees"])
@@ -31,7 +31,7 @@ def add_employee(body: EmployeeInput, db: Session = Depends(get_db)):
 
 @router.get("/nfc/{nfc_id}", response_model=EmployeeOut, dependencies=[Depends(require_admin_or_device)])
 def get_by_nfc(nfc_id: str, db: Session = Depends(get_db)):
-    employee = db.scalar(select(Employee).where(Employee.nfc_id == nfc_id))
+    employee = db.scalar(select(Employee).where(Employee.nfc_id == normalize_nfc(nfc_id)))
     if employee is None:
         raise HTTPException(404, "NFC desconhecido")
     return employee

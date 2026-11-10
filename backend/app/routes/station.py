@@ -3,11 +3,12 @@ from threading import RLock
 from time import monotonic
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from ..database import get_db
 from ..models import Device, Employee, Inspection
+from ..schemas import normalize_nfc
 from ..security import require_admin, require_device
 from ..services import preview
 from ..services.inspection import applicable_rule
@@ -21,6 +22,11 @@ _lock = RLock()
 class Start(BaseModel):
     device_id: str = Field(min_length=1, max_length=100)
     nfc_id: str = Field(min_length=1, max_length=100)
+
+    @field_validator('nfc_id')
+    @classmethod
+    def canonical_nfc(cls, value: str) -> str:
+        return normalize_nfc(value)
 
 class Report(BaseModel):
     inspection_id: int = 0
@@ -52,7 +58,7 @@ def start(body: Start, db: Session = Depends(get_db)):
         if not device or device_view(device)['status'] != 'online':
             raise HTTPException(409, 'Estação offline. Verifique o ESP e o Wi-Fi.')
         if not preview.capability(body.device_id):
-            raise HTTPException(409, 'Atualize o firmware da estação.')
+            raise HTTPException(409, 'Prévia indisponível nesta estação: aguarde o próximo heartbeat (até 30 s), confira CAMERA_ENABLED no firmware ou atualize-o.')
         employee = db.scalar(select(Employee).where(Employee.nfc_id == body.nfc_id))
         if not employee:
             raise HTTPException(404, 'Crachá não cadastrado.')
@@ -132,7 +138,14 @@ def report(device_id: str, sid: str, body: Report, db: Session = Depends(get_db)
             if inspection.device.device_id != device_id or inspection.employee_id != item['employee_id']:
                 raise HTTPException(409, 'Inspeção não pertence à sessão.')
             item['inspection_id'] = inspection.id
-            item['state'] = 'done'
+            if inspection.status == 'pending':
+                # The ESP created/resumed the inspection but the photo never reached the API.
+                item['state'] = 'error'
+                item['error'] = (f'A foto não chegou ao servidor; a inspeção #{inspection.id} continua pendente. '
+                                 'Inicie novamente com o mesmo crachá para reenviar a foto.')
+            else:
+                item['state'] = 'done'
+                item['error'] = None
         else:
             item['state'] = 'error'
             item['error'] = 'A captura ou o envio falhou. Confira a conexão e tente novamente.'

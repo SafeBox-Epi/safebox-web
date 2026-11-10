@@ -20,7 +20,7 @@ def start_preview(device_id: str, db: Session = Depends(get_db)):
     if device_view(device)["status"] != "online":
         raise HTTPException(409, "Estação offline. Confira a alimentação e o Wi-Fi.")
     if not preview.capability(device_id):
-        raise HTTPException(409, "Esta estação ainda não oferece prévia. Atualize o firmware.")
+        raise HTTPException(409, "Prévia indisponível nesta estação: aguarde o próximo heartbeat (até 30 s), confira CAMERA_ENABLED no firmware ou atualize-o.")
     active = db.scalar(select(Inspection.id).where(
         Inspection.device_id == device.id, Inspection.status.in_(("pending", "processing"))))
     if active:

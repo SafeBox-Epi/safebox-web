@@ -29,6 +29,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr("app.services.dev_images.DEBUG_DIR", tmp_path / "debug-images")
     monkeypatch.setattr("app.services.dev_mqtt.debug_mqtt_monitor.start", lambda: None)
     monkeypatch.setattr("app.services.dev_mqtt.debug_mqtt_monitor.stop", lambda: None)
+    monkeypatch.setattr("app.services.mqtt.mqtt_publisher.start", lambda: None)
+    monkeypatch.setattr("app.services.mqtt.mqtt_publisher.stop", lambda: None)
     monkeypatch.setattr("app.services.inspection.publish", lambda *_: True)
     monkeypatch.setattr("app.routes.devices.publish", lambda *_: True)
     with TestClient(app) as test_client:
@@ -395,3 +397,84 @@ def test_station_cancel_and_expire_do_not_create_inspection(client, auth, device
     assert client.get('/api/devices/safebox-01/preview-command',headers=device).json() is None
     assert client.get('/api/inspections',headers=auth).json()==[]
     station._sessions.clear(); preview._sessions.clear()
+
+
+def scan_cut_jpeg():
+    """SOI/EOI intact but the entropy data stops halfway, like a glitched camera frame."""
+    output = BytesIO()
+    Image.effect_noise((320, 240), 60).convert("RGB").save(output, "JPEG", quality=90)
+    data = output.getvalue()
+    return data[:len(data) // 2] + b"\xff\xd9"
+
+
+def test_nfc_id_is_canonical(client, auth, device):
+    assert client.post("/api/devices/safebox-01/heartbeat", headers=device, json={}).status_code == 200
+    employee = client.post("/api/employees", headers=auth, json={
+        "name": "Mifare", "nfc_id": " 04:a3:1b:2c ", "role": "Eletricista", "sector": "Manutenção",
+    })
+    assert employee.status_code == 201
+    assert employee.json()["nfc_id"] == "04A31B2C"
+    assert client.post("/api/employees", headers=auth, json={
+        "name": "Duplicado", "nfc_id": "04-A3-1B-2C", "role": "Eletricista", "sector": "Manutenção",
+    }).status_code == 409
+    assert client.post("/api/employees", headers=auth, json={
+        "name": "Vazio", "nfc_id": " : ", "role": "Eletricista", "sector": "Manutenção",
+    }).status_code == 422
+    assert client.get("/api/employees/nfc/04a31b2c", headers=device).json()["id"] == employee.json()["id"]
+    add_rule(client, auth, ["helmet"])
+    created = client.post("/api/inspections", headers=device, json={"device_id": "safebox-01", "nfc_id": "04 a3 1b 2c"})
+    assert created.status_code == 201
+    active = client.get("/api/devices/safebox-01/active-inspection", headers=device).json()
+    assert active["employee"]["nfc_id"] == "04A31B2C"
+
+
+def test_jpeg_with_missing_scan_data_is_rejected(client, auth, device):
+    setup_worker(client, auth, device)
+    add_rule(client, auth, ["helmet"])
+    inspection_id = client.post("/api/inspections", headers=device,
+                                json={"device_id": "safebox-01", "nfc_id": "ABC123"}).json()["inspection_id"]
+    upload = f"/api/inspections/{inspection_id}/image"
+    headers = {**device, "Content-Type": "image/jpeg"}
+    rejected = client.post(upload, headers=headers, content=scan_cut_jpeg())
+    assert rejected.status_code == 422
+    assert "incompleta" in rejected.json()["detail"]
+    assert client.get(f"/api/inspections/{inspection_id}", headers=auth).json()["status"] == "pending"
+    assert client.post(upload, headers=headers, content=jpeg()).status_code == 200
+
+
+def test_timestamps_carry_utc_offset(client, auth, device):
+    heartbeat = client.post("/api/devices/safebox-01/heartbeat", headers=device, json={}).json()
+    assert heartbeat["last_seen"].endswith(("Z", "+00:00"))
+    assert client.get("/api/devices", headers=auth).json()[0]["created_at"].endswith(("Z", "+00:00"))
+    assert client.get("/api/inspections?date_from=2000-01-01&date_to=2999-12-31", headers=auth).status_code == 200
+
+
+def test_station_reports_pending_upload_as_error(client, auth, device):
+    from app.routes import station
+    from app.services import preview
+    station._sessions.clear(); preview._sessions.clear()
+    setup_worker(client, auth, device); add_rule(client, auth, ['helmet'])
+    client.post('/api/devices/safebox-01/heartbeat', headers=device, json={'preview_supported': True})
+    body = {'device_id': 'safebox-01', 'nfc_id': 'abc123'}
+    s = client.post('/api/station/sessions', headers=auth, json=body).json()
+    assert s['nfc_id'] == 'ABC123'
+    frame = f"/api/devices/safebox-01/preview/{s['preview_session_id']}/frame"
+    client.post(frame, headers={**device, 'Content-Type': 'image/jpeg'}, content=jpeg())
+    client.post('/api/station/sessions/' + s['session_id'] + '/capture', headers=auth)
+    client.post('/api/station/devices/safebox-01/claim', headers=device)
+    created = client.post('/api/inspections', headers=device, json=body).json()['inspection_id']
+    report = f"/api/station/devices/safebox-01/sessions/{s['session_id']}/result"
+    reported = client.post(report, headers=device, json={'inspection_id': created}).json()
+    assert reported['state'] == 'error'
+    assert f'#{created}' in reported['error']
+    assert client.get(f'/api/inspections/{created}', headers=auth).json()['status'] == 'pending'
+    station._sessions.clear(); preview._sessions.clear()
+
+
+def test_mqtt_publish_does_not_wait_for_an_offline_broker():
+    import time
+    from app.services.mqtt import MQTTPublisher
+    publisher = MQTTPublisher()
+    started = time.perf_counter()
+    assert publisher.publish("safebox/x/status", {"status": "online"}) is False
+    assert time.perf_counter() - started < 0.1
