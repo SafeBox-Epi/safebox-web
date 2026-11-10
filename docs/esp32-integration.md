@@ -9,12 +9,12 @@ Este guia descreve o contrato atualmente implementado entre um SafeBox físico e
 | API HTTP | `http://IP_DO_SERVIDOR:8000` | Heartbeat, inspeção, upload e imagem anotada |
 | Broker MQTT | `IP_DO_SERVIDOR:1883` | Receber o resultado da inspeção |
 | `device_id` de exemplo | `safebox-01` | Mesmo valor nas rotas, no JSON e no tópico MQTT |
-| NFC de exemplo | `ABC123` | Identificador lido do crachá, enviado como texto |
+| NFC de exemplo | `ABC123` | UID do crachá em hexadecimal maiúsculo, sem separadores (ex.: `04A31B2C`) |
 | Chave de dispositivo | Valor de `DEVICE_KEY` no `.env` | Header `X-Device-Key` nas chamadas HTTP do ESP |
 
 `IP_DO_SERVIDOR` é o IP alcançável pelo ESP na rede local. Não use `localhost` nem `mosquitto` no firmware: `localhost` aponta para o próprio ESP, e `mosquitto` é o nome do serviço dentro da rede Docker. Se `APP_PORT` ou `MQTT_PUBLIC_PORT` forem alterados, use as portas publicadas no host. A instalação local usada nos testes deste repositório também pode estar com HTTP na porta `18000`; confira o `.env` do ambiente.
 
-O Compose de desenvolvimento deixa o Mosquitto sem usuário, senha ou TLS. A API exige `X-Device-Key` nas rotas usadas pelo ESP. A chave inicial de exemplo é `change-device-key`, mas use o valor configurado no deploy. Atualmente essa chave é **global**, compartilhada pelos dispositivos; não existe cadastro de chave individual. Mantenha HTTP e MQTT em uma rede controlada enquanto não houver proxy HTTPS e proteção do broker.
+O Mosquitto do Compose aceita o ESP **sem credenciais, apenas para leitura** de `safebox/#`; somente o backend, autenticado com `MQTT_USERNAME`/`MQTT_PASSWORD`, publica. Publicações anônimas são descartadas pelo broker, então nenhum host da rede consegue forjar um resultado. Não há TLS. A API exige `X-Device-Key` nas rotas usadas pelo ESP. A chave inicial de exemplo é `change-device-key`, mas use o valor configurado no deploy. Atualmente essa chave é **global**, compartilhada pelos dispositivos; não existe cadastro de chave individual. Mantenha HTTP e MQTT em uma rede controlada enquanto não houver proxy HTTPS e proteção do broker.
 
 O administrador deve cadastrar ou ativar o colaborador e sua regra de EPI antes de usar o crachá. Com `SEED_DEMO=true`, o projeto cria `safebox-01`, Lucas (`ABC123`) e outros dados de exemplo. O heartbeat cadastra automaticamente um `device_id` ainda desconhecido.
 
@@ -59,7 +59,7 @@ Content-Type: application/json
 {"name":"SafeBox 01"}
 ```
 
-O corpo pode ser `{}`; `name` é opcional e, quando enviado, atualiza o nome exibido no painel. A resposta é HTTP `200` com `id`, `device_id`, `name`, `last_seen`, `status` e `created_at`. O backend grava `last_seen` e publica:
+O corpo pode ser `{}`; `name` é opcional e, quando enviado, atualiza o nome exibido no painel. A resposta é HTTP `200` com `id`, `device_id`, `name`, `last_seen`, `status` e `created_at`. Datas da API são ISO 8601 em UTC com sufixo `Z`. O backend grava `last_seen` e publica:
 
 ```text
 Tópico: safebox/safebox-01/status
@@ -70,7 +70,7 @@ Esse tópico é **publicado pelo backend** após o heartbeat HTTP. Publicar manu
 
 ## 2. Leitura NFC e criação da inspeção
 
-Ao ler um crachá, envie o `nfc_id` exatamente como foi cadastrado. O backend verifica se o colaborador existe e está ativo, escolhe a regra de EPI aplicável à função e/ou setor e salva a inspeção como `pending`. A rota não recebe imagem.
+Ao ler um crachá, envie o UID como `nfc_id` na **forma canônica: hexadecimal maiúsculo, sem separadores** (`04A31B2C`). O backend tolera minúsculas, espaços, `:` e `-` (`04:a3:1b:2c` vira `04A31B2C`) no cadastro, nas consultas e na criação, e sempre devolve a forma canônica, inclusive em `employee.nfc_id` da recuperação. Representações decimais do UID não são convertidas e resultam em `404`. O backend verifica se o colaborador existe e está ativo, escolhe a regra de EPI aplicável à função e/ou setor e salva a inspeção como `pending`. A rota não recebe imagem.
 
 **Quem chama:** ESP. **Quando:** uma vez após cada leitura NFC que deve iniciar uma inspeção.
 
@@ -186,7 +186,7 @@ A resposta é `Content-Type: image/jpeg` com **bytes JPEG**, não JSON nem Base6
 | Dispositivo desconhecido | HTTP `404` ao criar | Enviar heartbeat e tentar criar novamente. |
 | Outra inspeção pendente ou em processamento | HTTP `409` ao criar | Aguardar ou resolver a inspeção anterior; evitar criar outra em paralelo. |
 | `Content-Type` diferente de `image/jpeg` | HTTP `415` no upload | Corrigir o header e reenviar ao mesmo ID pendente. |
-| JPEG incompleto ou inválido | HTTP `422` no upload | Capturar novamente e reenviar ao mesmo ID pendente. |
+| JPEG incompleto ou inválido | HTTP `422` no upload | Capturar novamente e reenviar ao mesmo ID pendente. Inclui quadros com SOI/EOI íntegros cuja varredura terminou antes do fim (faixa inferior cinza uniforme). |
 | JPEG acima do limite | HTTP `413` no upload | Reduzir resolução/qualidade e reenviar ao mesmo ID pendente. |
 | Upload interrompido | HTTP `400` ou falha de rede | Consultar o ID; se ainda `pending`, reenviar a imagem. |
 | Upload repetido após processamento | HTTP `409` | Consultar o ID para obter o resultado já salvo. |
@@ -288,6 +288,10 @@ envia `POST /api/station/sessions/{sid}/capture`. O ESP consulta a cada segundo
 entregue uma única vez: o firmware captura, executa o fluxo normal de inspeção e
 informa `inspection_id` em `POST /api/station/devices/{device_id}/sessions/{sid}/result`.
 O navegador consulta `GET /api/station/sessions/{sid}` para exibir o resultado.
+
+Se o `inspection_id` informado ainda estiver `pending` (a foto não chegou à API),
+a sessão passa a `error` com a mensagem e o número da inspeção; a página mostra o erro
+imediatamente. Iniciar de novo com o mesmo crachá retoma essa inspeção, sem criar outra.
 
 Cancelar antes da captura encerra a prévia sem criar inspeção. Depois da captura
 solicitada, sair da página não desfaz uma inspeção já iniciada. As sessões expiram

@@ -47,7 +47,7 @@ e entrada de crachá pelo Monitor Serial para testes sem leitor NFC.
 
 Se a porta 8000 estiver ocupada, defina `APP_PORT=18000` no `.env` e acesse `http://localhost:18000`.
 
-Credenciais iniciais de desenvolvimento: **admin / admin**. Chave inicial do ESP: **change-device-key**. São valores de demonstração; troque-os no `.env`. O broker MQTT escuta na porta `1883` e permite acesso anônimo no MVP; use apenas em rede confiável ou proteja a exposição da porta no deploy.
+Credenciais iniciais de desenvolvimento: **admin / admin**. Chave inicial do ESP: **change-device-key**. São valores de demonstração; troque-os no `.env`. O broker MQTT escuta na porta `1883`: clientes anônimos (ESP) só leem `safebox/#` e apenas o backend publica, com **MQTT_USERNAME/MQTT_PASSWORD** (troque `MQTT_PASSWORD` no `.env`). Sem TLS; use em rede confiável.
 
 `SEED_DEMO=true` cria, de modo idempotente, o dispositivo `safebox-01`, Lucas (`ABC123`), Marina (`DEF456`), Rafael (`GHI789`) e duas regras. Desative com `SEED_DEMO=false` se quiser começar vazio. Após mudar valores do `.env`, recrie o app com `docker compose up -d --build`. Para acompanhar logs: `docker compose logs -f app`. Para parar: `docker compose down` (os dados permanecem em `./data`).
 
@@ -98,6 +98,8 @@ python3 -m venv .venv
 PYTHONPATH=backend SEED_DEMO=true .venv/bin/uvicorn app.main:app --reload
 ```
 
+Se usar o Mosquitto do Compose, exporte também `MQTT_USERNAME` e `MQTT_PASSWORD` (os mesmos do `.env`); sem eles o backend conecta como anônimo, que só pode ler, e os resultados não são publicados.
+
 Em outro terminal:
 
 ```bash
@@ -128,8 +130,8 @@ As sessões da estação são temporárias em RAM e exigem um único worker. Rei
 ### Outras limitações
 
 - Autenticação tem apenas uma conta administrativa vinda do ambiente, sem recuperação de senha ou permissões por usuário.
-- O MQTT usa conexão simples e publicação *best effort*, sem fila para reenviar resultados após indisponibilidade. O estado final permanece consultável por HTTP.
+- O backend mantém uma conexão MQTT persistente e publica em *best effort*: com o broker fora, a publicação falha na hora (sem bloquear a API) e não há fila para reenviar. O estado final permanece consultável por HTTP.
 - A limpeza das imagens anotadas e de debug ocorre em novos uploads e consultas; não há tarefa periódica. `IMAGE_RETENTION_MINUTES` controla a imagem da inspeção, enquanto `DEV_IMAGE_RETENTION_MINUTES` controla as cópias de diagnóstico. Consultas expiradas retornam 404.
 - O histórico da API limita listagens a 500 inspeções; não há paginação avançada ou migrations. Alterações futuras no esquema SQLite precisarão de migração manual.
-- O Compose expõe HTTP sem TLS e MQTT anônimo, adequados apenas a desenvolvimento/rede controlada. Para produção, configure proxy HTTPS e acesso restrito ao broker.
+- O Compose expõe HTTP e MQTT sem TLS (leitura MQTT anônima), adequados apenas a desenvolvimento/rede controlada. Para produção, configure proxy HTTPS e acesso restrito ao broker.
 - `MockVisionProvider` retorna detecções configuradas e desenha caixas ilustrativas; não analisa EPIs reais.
