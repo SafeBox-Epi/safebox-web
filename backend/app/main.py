@@ -12,6 +12,7 @@ from .models import Device, Employee, PPERule  # register tables
 from .config import settings
 from .routes import auth, dashboard, dev, devices, employees, inspections, ppe_rules, preview, station
 from .services.dev_mqtt import debug_mqtt_monitor
+from .services.mqtt import mqtt_publisher
 
 logger = logging.getLogger(__name__)
 
@@ -22,11 +23,13 @@ async def lifespan(app: FastAPI):
     if settings.seed_demo:
         from .seed import seed
         seed()
+    mqtt_publisher.start()
     debug_mqtt_monitor.start()
     try:
         yield
     finally:
         debug_mqtt_monitor.stop()
+        mqtt_publisher.stop()
 
 
 app = FastAPI(title="SafeBox EPI API", lifespan=lifespan)

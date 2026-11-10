@@ -7,6 +7,8 @@ class Settings:
     database_url: str = os.getenv("DATABASE_URL", "sqlite:///./data/safebox.db")
     mqtt_host: str = os.getenv("MQTT_HOST", "localhost")
     mqtt_port: int = int(os.getenv("MQTT_PORT", "1883"))
+    mqtt_username: str | None = os.getenv("MQTT_USERNAME") or None
+    mqtt_password: str | None = os.getenv("MQTT_PASSWORD") or None
     vision_provider: str = os.getenv("VISION_PROVIDER", "mock")
     mock_detected_ppe: str = os.getenv("MOCK_DETECTED_PPE", "helmet,vest")
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")

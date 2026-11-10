@@ -2,6 +2,7 @@ import base64
 import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text
@@ -101,7 +102,7 @@ async def analyze_image(request: Request, provider: VisionProvider = Depends(get
     image = await read_jpeg_request(request)
     started = time.perf_counter()
     try:
-        result = provider.analyze(image)
+        result = await run_in_threadpool(provider.analyze, image)
     except Exception as exc:
         raise HTTPException(502, f"VisionProvider falhou: {str(exc)[:200]}") from exc
     return {

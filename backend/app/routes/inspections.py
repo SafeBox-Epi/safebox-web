@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -87,6 +88,12 @@ async def upload_image(
     if inspection.status != "pending":
         raise HTTPException(409, "Inspeção não está pendente")
     image = await read_jpeg_request(request)
+    # Vision, SQLite and the MQTT publish are blocking; keep them off the event loop so
+    # previews, station polling and the dashboard keep responding during an analysis.
+    return await run_in_threadpool(analyze_upload, db, inspection, image, provider)
+
+
+def analyze_upload(db: Session, inspection: Inspection, image: bytes, provider: VisionProvider) -> InspectionOut:
     cleanup_images()
     from ..services.dev_images import store_original, store_annotated
     try:

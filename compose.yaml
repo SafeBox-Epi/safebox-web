@@ -10,6 +10,8 @@ services:
       DATABASE_URL: ${DATABASE_URL:-sqlite:///./data/safebox.db}
       MQTT_HOST: ${MQTT_HOST:-mosquitto}
       MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-safebox-app}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-change-mqtt-password}
       VISION_PROVIDER: ${VISION_PROVIDER:-mock}
       MOCK_DETECTED_PPE: ${MOCK_DETECTED_PPE:-helmet,vest}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
@@ -31,6 +33,11 @@ services:
     container_name: safebox-mosquitto
     ports:
       - "${MQTT_PUBLIC_PORT:-1883}:1883"
+    environment:
+      MQTT_USERNAME: ${MQTT_USERNAME:-safebox-app}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-change-mqtt-password}
     volumes:
       - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/start.sh:/mosquitto/start.sh:ro
+    command: ["sh", "/mosquitto/start.sh"]
     restart: unless-stopped

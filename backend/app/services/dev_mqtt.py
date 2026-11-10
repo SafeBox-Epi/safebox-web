@@ -24,6 +24,8 @@ class DebugMQTTMonitor:
 
     def start(self):
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        if settings.mqtt_username:
+            client.username_pw_set(settings.mqtt_username, settings.mqtt_password)
         client.on_connect = self._on_connect
         client.on_disconnect = self._on_disconnect
         client.on_message = self._on_message
