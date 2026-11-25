@@ -1,0 +1,3 @@
+[submodule "safebox-ia"]
+	path = safebox-ia
+	url = ../safebox-ia.git

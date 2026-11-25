@@ -10,3 +10,5 @@ backend/tests
 **/.pytest_cache
 .tools
 firmware
+safebox-ia
+vision

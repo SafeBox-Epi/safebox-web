@@ -36,14 +36,22 @@ e entrada de crachá pelo Monitor Serial para testes sem leitor NFC.
 
 ## Início rápido
 
-1. Copie `.env.example` para `.env` e altere **ADMIN_PASSWORD**, **JWT_SECRET** e **DEVICE_KEY** antes de expor o serviço na rede. `ADMIN_USERNAME` também pode ser alterado. O Compose lê `.env`; as demais variáveis têm padrões no arquivo Compose.
-2. Execute:
+1. Clone com o submódulo da IA (se já clonou sem ele, rode `git submodule update --init`):
+
+   ```bash
+   git clone --recursive git@github.com:SafeBox-Epi/safebox-web.git
+   ```
+
+2. Copie `.env.example` para `.env` e altere **ADMIN_PASSWORD**, **JWT_SECRET** e **DEVICE_KEY** antes de expor o serviço na rede. `ADMIN_USERNAME` também pode ser alterado. O Compose lê `.env`; as demais variáveis têm padrões no arquivo Compose.
+3. Execute:
 
    ```bash
    docker compose up -d --build
    ```
 
-3. Acesse o dashboard em **http://localhost:8000** e a documentação Swagger em **http://localhost:8000/docs**.
+   O primeiro build baixa o PyTorch (CPU) para a IA e leva alguns minutos. O app só sobe depois que o modelo estiver carregado.
+
+4. Acesse o dashboard em **http://localhost:8000** e a documentação Swagger em **http://localhost:8000/docs**.
 
 Se a porta 8000 estiver ocupada, defina `APP_PORT=18000` no `.env` e acesse `http://localhost:18000`.
 
@@ -88,7 +96,7 @@ python3 -m venv .venv
 
 O script envia heartbeat, cria inspeção com NFC `ABC123`, gera um JPEG, envia a imagem, mostra o JSON e salva `annotated-simulation.jpg` se disponível. Use `--image foto.jpg` para uma foto própria, `--nfc DEF456`, `--device safebox-01`, `--url http://HOST:8000` e `--output resultado.jpg` para personalizar. Com `--mqtt`, ele também se inscreve antes do upload e mostra a mensagem recebida; `--mqtt-host` e `--mqtt-port` configuram o broker.
 
-O mock detecta `helmet,vest` por padrão, logo Lucas fica **não conforme** por falta de `glasses`. Para testar conformidade, defina `MOCK_DETECTED_PPE=helmet,vest,glasses` no `.env` e recrie o app.
+Com a IA real (padrão no Compose), o resultado depende da foto enviada; a imagem de exemplo sem `--image` não tem pessoa nem EPI, então sai **não conforme**. Com o mock (`VISION_PROVIDER=mock`), ele detecta `helmet,vest` por padrão, logo Lucas fica **não conforme** por falta de `glasses`; para testar conformidade, defina `MOCK_DETECTED_PPE=helmet,vest,glasses`.
 
 ## Desenvolvimento sem Docker
 
@@ -115,6 +123,22 @@ PYTHONPATH=backend .venv/bin/pytest -q backend/tests
 cd frontend && npm run build
 ```
 
+## IA real (safebox-ia)
+
+O modelo YOLO do repositório [safebox-ia](https://github.com/SafeBox-Epi/safebox-ia) roda no serviço `vision` do Compose, separado do app: a imagem do app continua leve e o PyTorch (CPU) fica só no container da IA. O backend envia o JPEG para `POST /analyze` do serviço e recebe as detecções; o `HttpVisionProvider` converte as classes para os rótulos das regras (`goggles` vira `glasses`; `person` é registrado, mas não é EPI) e desenha a imagem anotada. A conformidade continua sendo decidida apenas pelo backend.
+
+O `safebox-ia` é um submódulo git em `safebox-ia/`, fixado num commit específico: a versão do modelo acompanha a versão do sistema web. No Docker Compose a IA real é o padrão, sem configuração extra. O mock continua sendo o padrão do backend fora do Docker e nos testes automatizados.
+
+Para atualizar o modelo para a versão mais recente do `safebox-ia`:
+
+```bash
+git submodule update --remote safebox-ia
+git add safebox-ia && git commit -m "chore: atualiza safebox-ia"
+docker compose up -d --build
+```
+
+Se o serviço estiver fora, o upload retorna 502 e a inspeção fica com status `error` (o dispositivo fica livre para nova tentativa). `VISION_URL` (padrão `http://vision:8001`) e `VISION_TIMEOUT_SECONDS` (padrão 30) configuram a chamada. O modelo detecta capacete, colete, máscara e óculos; luvas e botas ainda não são detectadas, então regras que as exigem resultam sempre em não conforme.
+
 ## Substituir o modelo de visão
 
 Implemente uma classe em `backend/app/vision/` que herde `VisionProvider` e receba **bytes JPEG** em `analyze(image)`. Retorne `VisionResult` com uma lista de `VisionDetection(label, confidence, bbox)`; `annotated_image` é opcional e, quando presente, deve ser JPEG. Use os mesmos rótulos de EPI configurados nas regras. Registre a classe em `backend/app/vision/factory.py` e selecione-a por `VISION_PROVIDER`. Rotas, banco, regras e MQTT não precisam mudar. O modelo não deve determinar conformidade.
@@ -123,7 +147,7 @@ Implemente uma classe em `backend/app/vision/` que herde `VisionProvider` e rece
 
 ### Estação de teste
 
-Abra `/station` após entrar no painel. Selecione o ESP online, digite um crachá cadastrado (seed: `ABC123`), posicione-se na prévia e clique em **Estou pronto**. Após três segundos, o ESP captura e envia uma foto real; a página mostra o resultado e retorna ao início após 20 segundos. O leitor NFC é simulado por digitação e a análise permanece mock. A prévia dura no máximo 30 segundos; isso não resolve o aquecimento elétrico da câmera.
+Abra `/station` após entrar no painel. Selecione o ESP online, digite um crachá cadastrado (seed: `ABC123`), posicione-se na prévia e clique em **Estou pronto**. Após três segundos, o ESP captura e envia uma foto real; a página mostra o resultado e retorna ao início após 20 segundos. O leitor NFC é simulado por digitação; no Docker, a análise usa a IA real. A prévia dura no máximo 30 segundos; isso não resolve o aquecimento elétrico da câmera.
 
 As sessões da estação são temporárias em RAM e exigem um único worker. Reiniciar o servidor perde sessões em andamento. Uma falha de conexão pode exigir reiniciar o posicionamento; se a captura já foi solicitada, confira o histórico antes de repetir.
 
@@ -134,4 +158,4 @@ As sessões da estação são temporárias em RAM e exigem um único worker. Rei
 - A limpeza das imagens anotadas e de debug ocorre em novos uploads e consultas; não há tarefa periódica. `IMAGE_RETENTION_MINUTES` controla a imagem da inspeção, enquanto `DEV_IMAGE_RETENTION_MINUTES` controla as cópias de diagnóstico. Consultas expiradas retornam 404.
 - O histórico da API limita listagens a 500 inspeções; não há paginação avançada ou migrations. Alterações futuras no esquema SQLite precisarão de migração manual.
 - O Compose expõe HTTP e MQTT sem TLS (leitura MQTT anônima), adequados apenas a desenvolvimento/rede controlada. Para produção, configure proxy HTTPS e acesso restrito ao broker.
-- `MockVisionProvider` retorna detecções configuradas e desenha caixas ilustrativas; não analisa EPIs reais.
+- `MockVisionProvider` (padrão fora do Docker e nos testes) retorna detecções configuradas e desenha caixas ilustrativas; para análise real, use a IA (seção acima).

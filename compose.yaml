@@ -12,7 +12,9 @@ services:
       MQTT_PORT: ${MQTT_PORT:-1883}
       MQTT_USERNAME: ${MQTT_USERNAME:-safebox-app}
       MQTT_PASSWORD: ${MQTT_PASSWORD:-change-mqtt-password}
-      VISION_PROVIDER: ${VISION_PROVIDER:-mock}
+      VISION_PROVIDER: ${VISION_PROVIDER:-http}
+      VISION_URL: ${VISION_URL:-http://vision:8001}
+      VISION_TIMEOUT_SECONDS: ${VISION_TIMEOUT_SECONDS:-30}
       MOCK_DETECTED_PPE: ${MOCK_DETECTED_PPE:-helmet,vest}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
@@ -25,7 +27,26 @@ services:
       DEV_IMAGE_RETENTION_MINUTES: ${DEV_IMAGE_RETENTION_MINUTES:-10}
       SEED_DEMO: ${SEED_DEMO:-true}
     depends_on:
-      - mosquitto
+      mosquitto:
+        condition: service_started
+      # Wait until the model is loaded and verified.
+      vision:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Real YOLO model from the safebox-ia submodule.
+  vision:
+    build:
+      context: ./vision
+      additional_contexts:
+        ia: ./safebox-ia
+    container_name: safebox-vision
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, urllib.request, sys; sys.exit(0 if json.load(urllib.request.urlopen('http://localhost:8001/health'))['ready'] else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
     restart: unless-stopped
 
   mosquitto:
