@@ -10,6 +10,8 @@ class Settings:
     mqtt_username: str | None = os.getenv("MQTT_USERNAME") or None
     mqtt_password: str | None = os.getenv("MQTT_PASSWORD") or None
     vision_provider: str = os.getenv("VISION_PROVIDER", "mock")
+    vision_url: str = os.getenv("VISION_URL", "http://vision:8001")
+    vision_timeout_seconds: float = float(os.getenv("VISION_TIMEOUT_SECONDS", "30"))
     mock_detected_ppe: str = os.getenv("MOCK_DETECTED_PPE", "helmet,vest")
     admin_username: str = os.getenv("ADMIN_USERNAME", "admin")
     admin_password: str = os.getenv("ADMIN_PASSWORD", "admin")
