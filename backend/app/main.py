@@ -4,12 +4,13 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse
-from sqlalchemy.exc import SQLAlchemyError
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import update
+from sqlalchemy.exc import SQLAlchemyError
 
-from .database import Base, engine
-from .models import Device, Employee, PPERule  # register tables
 from .config import settings
+from .database import Base, SessionLocal, engine
+from .models import Inspection
 from .routes import auth, dashboard, dev, devices, employees, inspections, ppe_rules, preview, station
 from .services.dev_mqtt import debug_mqtt_monitor
 from .services.mqtt import mqtt_publisher
@@ -20,6 +21,10 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    with SessionLocal.begin() as db:
+        db.execute(update(Inspection).where(Inspection.status == "processing").values(
+            status="error", error="Análise interrompida pelo reinício do servidor."
+        ))
     if settings.seed_demo:
         from .seed import seed
         seed()
@@ -36,6 +41,11 @@ app = FastAPI(title="SafeBox EPI API", lifespan=lifespan)
 for router in (auth.router, employees.router, ppe_rules.router, devices.router,
                inspections.router, preview.router, station.router, dashboard.router, dev.router):
     app.include_router(router)
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
 
 
 @app.exception_handler(SQLAlchemyError)

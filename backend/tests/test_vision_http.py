@@ -90,7 +90,8 @@ def test_compliant_inspection_with_ia_service(client, auth, device, ia):  # noqa
     body = result.json()
     assert body["status"] == "compliant"
     assert body["missing_ppe"] == []
-    assert body["detected_ppe"] == ["person", "helmet", "vest", "glasses"]
+    assert body["detected_ppe"] == ["helmet", "vest", "glasses"]
+    assert body["detections"][0]["label"] == "person"
     assert body["detections"][3] == {"label": "glasses", "confidence": 0.55, "bbox": [10, 21, 100, 201]}
     path, content_type, sent = ia.received[0]
     assert (path, content_type, sent) == ("/analyze", "image/jpeg", jpeg())

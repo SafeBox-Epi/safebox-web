@@ -21,6 +21,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change-me}
       DEVICE_KEY: ${DEVICE_KEY:-change-device-key}
       IMAGE_RETENTION_MINUTES: ${IMAGE_RETENTION_MINUTES:-5}
+      MAX_IMAGE_BYTES: ${MAX_IMAGE_BYTES:-5242880}
       DEVICE_ONLINE_SECONDS: ${DEVICE_ONLINE_SECONDS:-120}
       DEV_MQTT_LOG_LIMIT: ${DEV_MQTT_LOG_LIMIT:-200}
       DEV_MAX_IMAGES: ${DEV_MAX_IMAGES:-20}
@@ -28,10 +29,15 @@ services:
       SEED_DEMO: ${SEED_DEMO:-true}
     depends_on:
       mosquitto:
-        condition: service_started
-      # Wait until the model is loaded and verified.
+        condition: service_healthy
       vision:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     restart: unless-stopped
 
   # Real YOLO model from the safebox-ia submodule.
@@ -39,7 +45,7 @@ services:
     build:
       context: ./vision
       additional_contexts:
-        ia: ./safebox-ia
+        ia: ${VISION_BUILD_CONTEXT:-./safebox-ia}
     container_name: safebox-vision
     healthcheck:
       test: ["CMD", "python", "-c", "import json, urllib.request, sys; sys.exit(0 if json.load(urllib.request.urlopen('http://localhost:8001/health'))['ready'] else 1)"]
@@ -61,4 +67,9 @@ services:
       - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./mosquitto/start.sh:/mosquitto/start.sh:ro
     command: ["sh", "/mosquitto/start.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", 'mosquitto_pub -h 127.0.0.1 -u "$$MQTT_USERNAME" -P "$$MQTT_PASSWORD" -q 1 -t safebox/health -n']
+      interval: 15s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped

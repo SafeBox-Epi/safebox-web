@@ -82,6 +82,7 @@ class RuleOut(RuleInput, ORMModel):
 class InspectionCreate(BaseModel):
     device_id: str = Field(min_length=1)
     nfc_id: str = Field(min_length=1)
+    station_session_id: str | None = Field(default=None, min_length=1, max_length=64)
 
     @field_validator("nfc_id")
     @classmethod

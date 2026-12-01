@@ -2,12 +2,23 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..database import get_db
 from ..models import PPERule
-from ..schemas import RuleInput, RuleOut
+from ..schemas import PPE_ITEMS, RuleInput, RuleOut
 from ..security import require_admin
+from ..services.inspection import supported_ppe
+from ..vision.base import VisionProvider
+from ..vision.factory import get_vision_provider
 
 router = APIRouter(prefix="/api/ppe-rules", tags=["ppe-rules"], dependencies=[Depends(require_admin)])
+
+
+@router.get("/capabilities")
+def capabilities(provider: VisionProvider = Depends(get_vision_provider)):
+    supported = supported_ppe(provider)
+    return {"vision_provider": settings.vision_provider,
+            "supported_ppe": [label for label in PPE_ITEMS if label in supported]}
 
 
 @router.get("", response_model=list[RuleOut])

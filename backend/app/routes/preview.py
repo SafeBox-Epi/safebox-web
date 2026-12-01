@@ -3,10 +3,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Device, Inspection
+from ..models import Device
 from ..security import require_admin, require_device
 from ..services import preview
 from ..services.image import read_jpeg_request
+from ..services.inspection import active_inspection
 from .devices import device_view
 
 router = APIRouter(prefix="/api/devices", tags=["preview"])
@@ -21,9 +22,7 @@ def start_preview(device_id: str, db: Session = Depends(get_db)):
         raise HTTPException(409, "Estação offline. Confira a alimentação e o Wi-Fi.")
     if not preview.capability(device_id):
         raise HTTPException(409, "Prévia indisponível nesta estação: aguarde o próximo heartbeat (até 30 s), confira CAMERA_ENABLED no firmware ou atualize-o.")
-    active = db.scalar(select(Inspection.id).where(
-        Inspection.device_id == device.id, Inspection.status.in_(("pending", "processing"))))
-    if active:
+    if active_inspection(db, device.id):
         raise HTTPException(409, "Conclua a inspeção em andamento antes de abrir a prévia.")
     return preview.start(device_id)
 

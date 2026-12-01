@@ -1,4 +1,4 @@
-"""Authenticated prototype station sessions; NFC input is manual for now."""
+"""Short-lived browser station sessions with manual badge entry."""
 from threading import RLock
 from time import monotonic
 from uuid import uuid4
@@ -6,12 +6,15 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from ..config import settings
 from ..database import get_db
 from ..models import Device, Employee, Inspection
 from ..schemas import normalize_nfc
 from ..security import require_admin, require_device
 from ..services import preview
-from ..services.inspection import applicable_rule
+from ..services.inspection import active_inspection, applicable_rule, create_inspection, expire_pending, require_supported_ppe
+from ..vision.base import VisionProvider
+from ..vision.factory import get_vision_provider
 from .devices import device_view
 from .inspections import find_inspection, inspection_view
 
@@ -29,7 +32,7 @@ class Start(BaseModel):
         return normalize_nfc(value)
 
 class Report(BaseModel):
-    inspection_id: int = 0
+    inspection_id: int = Field(default=0, ge=0)
 
 
 def cleanup():
@@ -47,11 +50,14 @@ def get_session(sid):
 
 
 def view(item):
-    return {k: v for k, v in item.items() if k != 'expires'}
+    live = preview.command(item['device_id'])
+    remaining = live['remaining_ms'] if live and live['session_id'] == item['preview_session_id'] else 0
+    return {**{k: v for k, v in item.items() if k != 'expires'},
+            'preview_remaining_ms': remaining, 'vision_provider': settings.vision_provider}
 
 
 @router.post('/sessions', dependencies=[Depends(require_admin)])
-def start(body: Start, db: Session = Depends(get_db)):
+def start(body: Start, db: Session = Depends(get_db), provider: VisionProvider = Depends(get_vision_provider)):
     with _lock:
         cleanup()
         device = db.scalar(select(Device).where(Device.device_id == body.device_id))
@@ -67,9 +73,10 @@ def start(body: Start, db: Session = Depends(get_db)):
         rule = applicable_rule(db, employee)
         if not rule:
             raise HTTPException(409, 'Nenhuma regra de EPI cadastrada para este colaborador.')
+        require_supported_ppe(rule.required_ppe, provider)
         if any(s['device_id'] == body.device_id for s in _sessions.values()):
             raise HTTPException(409, 'Esta estação já tem uma sessão. Finalize-a ou aguarde até 120 segundos.')
-        active = db.scalar(select(Inspection).where(Inspection.device_id == device.id, Inspection.status.in_(['pending', 'processing'])))
+        active = active_inspection(db, device.id)
         if active and (active.employee_id != employee.id or active.status == 'processing'):
             raise HTTPException(409, 'Existe uma inspeção em andamento. Consulte o painel antes de tentar novamente.')
         live = preview.start(body.device_id)
@@ -86,10 +93,13 @@ def start(body: Start, db: Session = Depends(get_db)):
 def status(sid: str, db: Session = Depends(get_db)):
     with _lock:
         item = get_session(sid)
-        result = view(item)
         if item['inspection_id']:
-            result['inspection'] = inspection_view(find_inspection(db, item['inspection_id']))
-        return result
+            inspection = find_inspection(db, item['inspection_id'])
+            expire_pending(db, inspection)
+            if inspection.status not in ('pending', 'processing'):
+                item.update(state='done', error=None)
+            return {**view(item), 'inspection': inspection_view(inspection)}
+        return view(item)
 
 
 @router.post('/sessions/{sid}/capture', dependencies=[Depends(require_admin)])
@@ -115,14 +125,36 @@ def cancel(sid: str):
 
 
 @router.post('/devices/{device_id}/claim', dependencies=[Depends(require_device)])
-def claim(device_id: str):
+def claim(device_id: str, recover: bool = False):
     with _lock:
         cleanup()
         for item in _sessions.values():
-            if item['device_id'] == device_id and item['state'] == 'requested':
+            if item['device_id'] != device_id:
+                continue
+            if item['state'] == 'requested' or (recover and item['state'] == 'capturing'):
                 item['state'] = 'capturing'
                 return {'session_id': item['session_id'], 'nfc_id': item['nfc_id']}
         return None
+
+
+def create_for_session(sid: str, device_id: str, nfc_id: str, db: Session, provider: VisionProvider) -> Inspection:
+    with _lock:
+        item = get_session(sid)
+        if item['device_id'] != device_id or item['nfc_id'] != nfc_id:
+            raise HTTPException(409, 'Dispositivo ou crachá não pertence à sessão.')
+        if item['inspection_id']:
+            return find_inspection(db, item['inspection_id'])
+        if item['state'] != 'capturing':
+            raise HTTPException(409, 'Captura não solicitada.')
+        active = db.scalar(select(Inspection).join(Device).where(
+            Device.device_id == device_id, Inspection.employee_id == item['employee_id'],
+            Inspection.status == 'pending',
+        ))
+        if active:
+            expire_pending(db, active)
+        inspection = active if active and active.status == 'pending' else create_inspection(db, device_id, nfc_id, provider)
+        item.update(inspection_id=inspection.id, required_ppe=inspection.required_ppe)
+        return inspection
 
 
 @router.post('/devices/{device_id}/sessions/{sid}/result', dependencies=[Depends(require_device)])
@@ -133,8 +165,12 @@ def report(device_id: str, sid: str, body: Report, db: Session = Depends(get_db)
             raise HTTPException(404, 'Sessão não encontrada para esta estação.')
         if item['state'] not in ('capturing', 'done', 'error'):
             raise HTTPException(409, 'Captura não solicitada.')
-        if body.inspection_id:
-            inspection = find_inspection(db, body.inspection_id)
+        linked_id = item['inspection_id']
+        if linked_id and body.inspection_id not in (0, linked_id):
+            raise HTTPException(409, 'Inspeção não pertence à sessão.')
+        inspection_id = linked_id or body.inspection_id
+        if inspection_id:
+            inspection = find_inspection(db, inspection_id)
             if inspection.device.device_id != device_id or inspection.employee_id != item['employee_id']:
                 raise HTTPException(409, 'Inspeção não pertence à sessão.')
             item['inspection_id'] = inspection.id
@@ -144,7 +180,7 @@ def report(device_id: str, sid: str, body: Report, db: Session = Depends(get_db)
                 item['error'] = (f'A foto não chegou ao servidor; a inspeção #{inspection.id} continua pendente. '
                                  'Inicie novamente com o mesmo crachá para reenviar a foto.')
             else:
-                item['state'] = 'done'
+                item['state'] = 'capturing' if inspection.status == 'processing' else 'done'
                 item['error'] = None
         else:
             item['state'] = 'error'

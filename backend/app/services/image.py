@@ -55,7 +55,11 @@ def cleanup_images() -> None:
         return
     now = datetime.now(timezone.utc).timestamp()
     for path in IMAGE_DIR.glob("*.jpg"):
-        if now - path.stat().st_mtime > settings.image_retention_minutes * 60:
+        try:
+            age = now - path.stat().st_mtime
+        except FileNotFoundError:
+            continue
+        if age > settings.image_retention_minutes * 60:
             path.unlink(missing_ok=True)
 
 

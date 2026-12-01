@@ -16,6 +16,8 @@ COLORS = {"person": "#2563eb", "helmet": "#eab308", "vest": "#16a34a", "mask": "
 class HttpVisionProvider(VisionProvider):
     """Calls the safebox-ia service (vision/server.py) and draws its boxes."""
 
+    supported_ppe = frozenset(LABELS.values()) - {"person"}
+
     def __init__(self, url: str, timeout: float = 30):
         self.url = url.rstrip("/")
         self.timeout = timeout

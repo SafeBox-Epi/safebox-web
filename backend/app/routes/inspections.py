@@ -1,5 +1,4 @@
 from datetime import date
-import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -13,12 +12,11 @@ from ..models import Device, Inspection
 from ..schemas import DetectionOut, InspectionCreate, InspectionOut
 from ..security import require_admin, require_admin_or_device, require_device_or_admin
 from ..services.image import cleanup_images, read_jpeg_request
-from ..services.inspection import create_inspection, process_inspection
+from ..services.inspection import create_inspection, expire_pending, process_inspection
 from ..vision.factory import get_vision_provider
 from ..vision.base import VisionProvider
 
 router = APIRouter(prefix="/api/inspections", tags=["inspections"])
-logger = logging.getLogger(__name__)
 
 
 def inspection_query():
@@ -68,12 +66,19 @@ def list_inspections(
 
 @router.get("/{inspection_id}", response_model=InspectionOut, dependencies=[Depends(require_admin_or_device)])
 def get_inspection(inspection_id: int, db: Session = Depends(get_db)):
-    return inspection_view(find_inspection(db, inspection_id))
+    inspection = find_inspection(db, inspection_id)
+    expire_pending(db, inspection)
+    return inspection_view(inspection)
 
 
 @router.post("", status_code=201, dependencies=[Depends(require_device_or_admin)])
-def add_inspection(body: InspectionCreate, db: Session = Depends(get_db)):
-    inspection = create_inspection(db, body.device_id, body.nfc_id)
+def add_inspection(body: InspectionCreate, db: Session = Depends(get_db),
+                   provider: VisionProvider = Depends(get_vision_provider)):
+    if body.station_session_id:
+        from .station import create_for_session
+        inspection = create_for_session(body.station_session_id, body.device_id, body.nfc_id, db, provider)
+    else:
+        inspection = create_inspection(db, body.device_id, body.nfc_id, provider)
     return {"inspection_id": inspection.id,
             "employee": {"id": inspection.employee.id, "name": inspection.employee.name},
             "required_ppe": inspection.required_ppe}
@@ -84,30 +89,16 @@ async def upload_image(
     inspection_id: int, request: Request, db: Session = Depends(get_db),
     provider: VisionProvider = Depends(get_vision_provider),
 ):
-    inspection = find_inspection(db, inspection_id)
+    inspection = await run_in_threadpool(find_inspection, db, inspection_id)
     if inspection.status != "pending":
         raise HTTPException(409, "Inspeção não está pendente")
     image = await read_jpeg_request(request)
-    # Vision, SQLite and the MQTT publish are blocking; keep them off the event loop so
-    # previews, station polling and the dashboard keep responding during an analysis.
-    return await run_in_threadpool(analyze_upload, db, inspection, image, provider)
 
-
-def analyze_upload(db: Session, inspection: Inspection, image: bytes, provider: VisionProvider) -> InspectionOut:
-    cleanup_images()
-    from ..services.dev_images import store_original, store_annotated
-    try:
-        store_original(inspection, image)
-    except (OSError, ValueError) as exc:
-        logger.warning("Não foi possível registrar imagem de debug: %s", exc)
-    try:
+    def inspect_image():
         processed = process_inspection(db, inspection, image, provider)
         return inspection_view(processed)
-    finally:
-        try:
-            store_annotated(inspection.id, inspection.annotated_image_path)
-        except OSError as exc:
-            logger.warning("Não foi possível registrar imagem anotada de debug: %s", exc)
+
+    return await run_in_threadpool(inspect_image)
 
 
 @router.get("/{inspection_id}/image/annotated", dependencies=[Depends(require_admin_or_device)])

@@ -1,5 +1,8 @@
-from io import BytesIO
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import timedelta
+from io import BytesIO
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,6 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import Base, get_db
 from app.main import app
+from app.models import utcnow
 from app.vision.factory import get_vision_provider
 from app.vision.mock import MockVisionProvider
 from app.vision.schemas import VisionDetection, VisionResult
@@ -26,7 +30,10 @@ def client(tmp_path, monkeypatch):
 
     app.dependency_overrides[get_db] = test_db
     app.dependency_overrides[get_vision_provider] = lambda: MockVisionProvider(["helmet", "vest", "glasses"])
+    monkeypatch.setattr("app.main.engine", engine)
+    monkeypatch.setattr("app.main.SessionLocal", session_factory)
     monkeypatch.setattr("app.services.dev_images.DEBUG_DIR", tmp_path / "debug-images")
+    monkeypatch.setattr("app.services.image.IMAGE_DIR", tmp_path / "annotated")
     monkeypatch.setattr("app.services.dev_mqtt.debug_mqtt_monitor.start", lambda: None)
     monkeypatch.setattr("app.services.dev_mqtt.debug_mqtt_monitor.stop", lambda: None)
     monkeypatch.setattr("app.services.mqtt.mqtt_publisher.start", lambda: None)
@@ -129,6 +136,31 @@ def test_non_compliant_processing(client, auth, device):
     assert result.json()["status"] == "non_compliant"
     assert result.json()["missing_ppe"] == ["glasses"]
     assert client.get("/api/inspections?status=non_compliant", headers=auth).json()[0]["id"] == inspection_id
+
+
+def test_unsupported_ppe_explicitly_blocks_real_inspection(client, auth, device):
+    setup_worker(client, auth, device)
+    add_rule(client, auth, ["helmet", "boots"])
+    body = {"device_id": "safebox-01", "nfc_id": "ABC123"}
+    created = client.post("/api/inspections", headers=device, json=body).json()["inspection_id"]
+
+    class RestrictedProvider(MockVisionProvider):
+        supported_ppe = frozenset({"helmet", "vest", "glasses", "mask"})
+
+    app.dependency_overrides[get_vision_provider] = lambda: RestrictedProvider()
+    caps = client.get("/api/ppe-rules/capabilities", headers=auth).json()
+    assert caps["supported_ppe"] == ["helmet", "vest", "glasses", "mask"]
+    client.post("/api/devices/safebox-01/heartbeat", headers=device, json={"preview_supported": True})
+    for url, headers in [("/api/inspections", device), ("/api/station/sessions", auth)]:
+        refused = client.post(url, headers=headers, json=body)
+        assert refused.status_code == 409
+        assert "boots" in refused.json()["detail"]
+    upload = client.post(f"/api/inspections/{created}/image", headers={**device, "Content-Type": "image/jpeg"},
+                         content=jpeg())
+    assert upload.status_code == 409
+    stored = client.get(f"/api/inspections/{created}", headers=auth).json()
+    assert stored["status"] == "error"
+    assert "boots" in stored["error"]
 
 
 def test_invalid_nfc_image_and_device_key(client, auth, device):
@@ -285,6 +317,38 @@ def test_device_active_inspection_recovery(client, auth, device):
                            headers={**device, "Content-Type": "image/jpeg"}, content=jpeg())
     assert response.status_code == 200
     assert client.get(path, headers=device).json() is None
+
+
+@pytest.mark.parametrize("action", ["active", "new", "upload", "station"])
+def test_abandoned_pending_inspection_expires(client, auth, device, monkeypatch, action):
+    setup_worker(client, auth, device)
+    add_rule(client, auth, ["helmet"])
+    body = {"device_id": "safebox-01", "nfc_id": "ABC123"}
+    base = "/api/devices/safebox-01"
+    client.post(base + "/heartbeat", headers=device, json={"preview_supported": True})
+    created = client.post("/api/inspections", headers=device, json=body).json()["inspection_id"]
+    assert client.get(base + "/active-inspection", headers=device).json()["id"] == created
+
+    cutoff = utcnow() + timedelta(seconds=121)
+    monkeypatch.setattr("app.services.inspection.utcnow", lambda: cutoff)
+    path = f"/api/inspections/{created}"
+    if action == "active":
+        assert client.get(base + "/active-inspection", headers=device).json() is None
+    elif action == "new":
+        assert client.post("/api/inspections", headers=device, json=body).status_code == 201
+    elif action == "upload":
+        response = client.post(path + "/image", headers={**device, "Content-Type": "image/jpeg"}, content=jpeg())
+        assert response.status_code == 409
+        assert "esgotado" in response.json()["detail"]
+    else:
+        started = client.post("/api/station/sessions", headers=auth, json=body)
+        assert started.status_code == 200
+        client.delete(f"/api/station/sessions/{started.json()['session_id']}", headers=auth)
+
+    stored = client.get("/api/inspections", headers=auth).json()
+    expired = next(item for item in stored if item["id"] == created)
+    assert expired["status"] == "error"
+    assert "esgotado" in expired["error"]
 
 
 def test_preview_auth_frames_and_session_isolation(client, auth, device):
@@ -478,3 +542,55 @@ def test_mqtt_publish_does_not_wait_for_an_offline_broker():
     started = time.perf_counter()
     assert publisher.publish("safebox/x/status", {"status": "online"}) is False
     assert time.perf_counter() - started < 0.1
+
+
+def test_station_tracks_linked_inspection_without_result_report(client, auth, device, monkeypatch):
+    setup_worker(client, auth, device)
+    add_rule(client, auth, ["helmet"])
+    client.post("/api/devices/safebox-01/heartbeat", headers=device, json={"preview_supported": True})
+    body = {"device_id": "safebox-01", "nfc_id": "ABC123"}
+    session = client.post("/api/station/sessions", headers=auth, json=body).json()
+    path = f"/api/station/sessions/{session['session_id']}"
+    assert 0 < session["preview_remaining_ms"] <= 30000
+    jpeg_headers = {**device, "Content-Type": "image/jpeg"}
+    frame = f"/api/devices/safebox-01/preview/{session['preview_session_id']}/frame"
+    assert client.post(frame, headers=jpeg_headers, content=jpeg()).status_code == 200
+    assert client.post(path + "/capture", headers=auth).json()["preview_remaining_ms"] == 0
+    claim = "/api/station/devices/safebox-01/claim"
+    command = client.post(claim, headers=device).json()
+    assert client.post(claim + "?recover=true", headers=device).json() == command
+    body["station_session_id"] = command["session_id"]
+    created = client.post("/api/inspections", headers=device, json=body).json()
+    assert client.post("/api/inspections", headers=device, json=body).json() == created
+    assert client.get(path, headers=auth).json()["inspection"]["status"] == "pending"
+
+    started, resume = Event(), Event()
+
+    class SlowProvider(MockVisionProvider):
+        def analyze(self, image):
+            started.set()
+            assert resume.wait(10)
+            return super().analyze(image)
+
+    app.dependency_overrides[get_vision_provider] = lambda: SlowProvider(["helmet", "person"])
+    with ThreadPoolExecutor() as executor:
+        upload = executor.submit(client.post, f"/api/inspections/{created['inspection_id']}/image",
+                                 headers=jpeg_headers, content=jpeg())
+        try:
+            assert started.wait(5)
+            running = executor.submit(client.get, path, headers=auth).result(timeout=5).json()
+            assert running["inspection"]["status"] == "processing"
+            cutoff = utcnow() + timedelta(seconds=121)
+            monkeypatch.setattr("app.services.inspection.utcnow", lambda: cutoff)
+            current = client.get("/api/devices/safebox-01/active-inspection", headers=device).json()
+            assert current["status"] == "processing"
+        finally:
+            resume.set()
+        assert upload.result(timeout=5).status_code == 200
+
+    result = client.get(path, headers=auth).json()
+    assert result["state"] == "done"
+    assert result["inspection"]["status"] == "compliant"
+    assert result["inspection"]["detected_ppe"] == ["helmet"]
+    assert [d["label"] for d in result["inspection"]["detections"]] == ["helmet", "person"]
+    assert client.delete(path, headers=auth).status_code == 204

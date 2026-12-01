@@ -203,10 +203,10 @@ inexistente. Consulte antes de repetir a criação quando sua resposta for perdi
 Confira `employee.nfc_id` antes de associar uma nova captura à inspeção recuperada.
 A chave de dispositivo continua global, com o mesmo escopo das demais rotas do ESP.
 
-A criação ainda não usa chave de idempotência. O índice de uma inspeção ativa por
-dispositivo e a consulta de recuperação permitem retomar o ciclo, mas não expiram
-nem cancelam automaticamente estados pendentes. Uma inspeção presa em `processing`
-após falha do servidor ainda exige intervenção administrativa.
+A criação direta usa o índice de inspeção ativa por dispositivo e a consulta de
+recuperação para retomar o ciclo. Após 120 segundos sem receber o JPEG, a próxima
+consulta ou tentativa de inspeção registra a pendência como `error` e libera o
+dispositivo. Ao reiniciar, o backend registra análises interrompidas como `error`.
 
 Implementação Arduino: consulte [firmware/README.md](../firmware/README.md).
 
@@ -266,7 +266,7 @@ Se `annotated_image_url` vier `null`, pule o último comando. Para reproduzir o 
 Adapte `--url`, `--key` e `--mqtt-host` ao ambiente. `--image foto.jpg` envia um JPEG real em vez da imagem de exemplo. O dashboard oferece `/dev` para verificar conexão, `/dev/images` para conferir o JPEG recebido e `/dev/mqtt` para inspecionar mensagens. A documentação interativa da API está em `/docs`.
 
 
-## Prévia opcional (firmware SafeBoxS3)
+## Prévia para a estação web
 
 O heartbeat aceita `preview_supported: true`. Administradores iniciam com
 `POST /api/devices/{id}/preview` (retorna `session_id`, `duration_seconds=30`) e
@@ -279,14 +279,16 @@ GET sem frame recente retorna 204, sessão expirada retorna 410. DELETE na rota
 As imagens são temporárias em RAM, limitadas a 512 KiB/frame e quatro sessões
 simultâneas; não são analisadas nem criam inspeções. Não há renovação automática.
 
-## Estação de teste `/station`
+## Estação web `/station`
 
 O navegador autenticado cria `POST /api/station/sessions` com `device_id` e
 `nfc_id`, recebe o colaborador, EPIs exigidos e uma prévia. Ao terminar a contagem,
 envia `POST /api/station/sessions/{sid}/capture`. O ESP consulta a cada segundo
-`POST /api/station/devices/{device_id}/claim` usando sua chave. Um comando é
-entregue uma única vez: o firmware captura, executa o fluxo normal de inspeção e
-informa `inspection_id` em `POST /api/station/devices/{device_id}/sessions/{sid}/result`.
+`POST /api/station/devices/{device_id}/claim` usando sua chave. Após uma falha de
+rede na resposta, o firmware pode repetir com `?recover=true`. Ele
+inclui `station_session_id` na criação da inspeção para vincular o resultado
+à sessão, captura e envia o JPEG normalmente. Também pode informar `inspection_id`
+em `POST /api/station/devices/{device_id}/sessions/{sid}/result`.
 O navegador consulta `GET /api/station/sessions/{sid}` para exibir o resultado.
 
 Se o `inspection_id` informado ainda estiver `pending` (a foto não chegou à API),

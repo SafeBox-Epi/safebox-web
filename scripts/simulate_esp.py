@@ -16,7 +16,7 @@ def request(base: str, path: str, key: str, body: bytes | None = None, content_t
     if body is not None:
         headers["Content-Type"] = content_type
     try:
-        with urlopen(Request(base + path, data=body, headers=headers, method="POST" if body is not None else "GET"), timeout=15) as response:
+        with urlopen(Request(base + path, data=body, headers=headers, method="POST" if body is not None else "GET"), timeout=30) as response:
             data = response.read()
             return json.loads(data) if response.headers.get_content_type() == "application/json" else data
     except HTTPError as exc:

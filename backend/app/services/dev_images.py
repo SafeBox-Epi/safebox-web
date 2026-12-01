@@ -23,11 +23,16 @@ def cleanup() -> None:
     if not DEBUG_DIR.exists():
         return
     now = datetime.now(timezone.utc).timestamp()
-    records = sorted((path for path in DEBUG_DIR.glob("*.json") if path.stem.isdecimal()),
-                     key=lambda path: path.stat().st_mtime, reverse=True)
-    for index, record in enumerate(records):
-        if index >= settings.dev_max_images or now - record.stat().st_mtime > settings.dev_image_retention_minutes * 60:
-            image_id = int(record.stem)
+    records = []
+    for record in DEBUG_DIR.glob("*.json"):
+        if not record.stem.isdecimal():
+            continue
+        try:
+            records.append((record.stat().st_mtime, int(record.stem)))
+        except FileNotFoundError:
+            continue
+    for index, (received, image_id) in enumerate(sorted(records, reverse=True)):
+        if index >= settings.dev_max_images or now - received > settings.dev_image_retention_minutes * 60:
             for path in _paths(image_id):
                 path.unlink(missing_ok=True)
 
@@ -45,7 +50,9 @@ def store_original(inspection: Inspection, image: bytes) -> None:
         "width": width, "height": height, "size_bytes": len(image),
         "content_type": "image/jpeg",
     }
-    metadata.write_text(json.dumps(details), encoding="utf-8")
+    temporary = metadata.with_suffix(".tmp")
+    temporary.write_text(json.dumps(details), encoding="utf-8")
+    temporary.replace(metadata)
     cleanup()
 
 

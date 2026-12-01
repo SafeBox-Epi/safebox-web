@@ -1,0 +1,10 @@
+#pragma once
+
+#define WIFI_SSID "SEU_WIFI_2G4"
+#define WIFI_PASSWORD "SUA_SENHA"
+#define API_BASE_URL "http://IP_DO_COMPUTADOR:8000"
+#define DEVICE_KEY "COPIE_DO_ENV_LOCAL"
+#define DEVICE_ID "safebox-01"
+#define DEVICE_NAME "SafeBox ESP32-S3"
+#define MQTT_HOST "IP_DO_COMPUTADOR"
+#define MQTT_PORT 1883

@@ -7,11 +7,12 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..database import get_db
-from ..models import Device, Inspection, utcnow
+from ..models import Device, utcnow
 from ..schemas import DeviceOut
 from ..security import require_admin, require_device, require_admin_or_device
 from ..services.mqtt import publish
 from ..services import preview
+from ..services.inspection import active_inspection as find_active_inspection
 
 router = APIRouter(prefix="/api/devices", tags=["devices"])
 
@@ -65,13 +66,10 @@ def heartbeat(device_id: str, body: HeartbeatInput | None = None, db: Session = 
 @router.get("/{device_id}/active-inspection", dependencies=[Depends(require_admin_or_device)])
 def active_inspection(device_id: str, db: Session = Depends(get_db)):
     """Recover an interrupted device cycle, including a lost POST response."""
-    from .inspections import inspection_query, inspection_view
+    from .inspections import inspection_view
 
     device = db.scalar(select(Device).where(Device.device_id == device_id))
     if device is None:
         raise HTTPException(404, "Dispositivo não encontrado")
-    inspection = db.scalar(inspection_query().where(
-        Inspection.device_id == device.id,
-        Inspection.status.in_(("pending", "processing")),
-    ))
+    inspection = find_active_inspection(db, device.id)
     return inspection_view(inspection) if inspection else None

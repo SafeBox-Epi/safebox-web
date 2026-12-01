@@ -232,3 +232,6 @@ firmware/build/
 # Python's generic lib/ rule must not hide frontend source.
 !frontend/src/lib/
 !frontend/src/lib/**
+
+# Local Arduino sketch backups
+firmware/**/*.ino.bak-*

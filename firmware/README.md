@@ -1,118 +1,72 @@
-# SafeBox na ESP32-S3 CAM N16R8 / OV5640
+# Firmware SafeShot
 
-Firmware Arduino em `SafeBoxS3/SafeBoxS3.ino`. Alvo validado por compilação:
-ESP32 core 3.3.12, ArduinoJson 7.4.2 e PubSubClient 2.8. Hardware: 16 MB Flash,
-8 MB OPI PSRAM, USB UART. Os pinos da câmera correspondem ao perfil ESP32S3_EYE
-usado no teste inicial desta placa; isso não certifica as tensões da placa.
+`SafeShot/SafeShot.ino` é o firmware da estação SafeBox EPI. Ele mostra a câmera
+na tela, lê o RC522 e envia o JPEG ao backend para avaliar os EPIs da regra
+do colaborador. A mesma câmera também atende a prévia e a captura em
+**Estação** no painel. O sketch `SafeBoxS3` contém o protótipo anterior.
 
-## Preparar
+## Demonstração de bancada
 
-1. Inicie a API e o broker na raiz com `docker compose up -d --build`.
-2. Instale **esp32 por Espressif Systems 3.3.12**, **ArduinoJson 7.4.2** e
-   **PubSubClient 2.8** no Arduino IDE. `esp_camera` já vem no pacote ESP32.
-3. Copie `SafeBoxS3/config.example.h` para `SafeBoxS3/config.h`.
-4. Preencha Wi-Fi 2,4 GHz, IP do computador em `API_BASE_URL` e `MQTT_HOST`,
-   e a mesma `DEVICE_KEY` do `.env`. O IP 192.168.100.26 é apenas o IP local
-   observado durante a instalação; pode mudar. Não use o IP da própria câmera.
-5. Abra `SafeBoxS3/SafeBoxS3.ino` e selecione:
+`SafeShotDemo/SafeShotDemo.ino` é a versão testada na caixa em 25/11. Funciona offline com os UIDs de demonstração do cartão e do chaveiro, prévia em retrato, indicador RGB e buzzer de 3,6 kHz. Para reproduzir o teste, abra esse sketch e use a mesma placa e configuração de PSRAM descritas abaixo.
 
-| Opção | Valor |
+## Montagem e compilação
+
+| Componente | Ligação na ESP32-S3 CAM N16R8 |
 | --- | --- |
-| Board | ESP32S3 Dev Module |
-| Flash Size | 16MB |
-| PSRAM | OPI PSRAM |
-| USB CDC On Boot | Disabled |
-| Partition Scheme | 16M Flash (3MB APP/9.9MB FATFS) |
-| Upload Speed | 115200 |
-| Porta | USB UART, normalmente /dev/ttyACM0 |
+| Câmera OV2640 | Conector da placa, JPEG de 320 × 480 em retrato |
+| TFT ST7796S | SPI2, SCK 14, MOSI 2, CS 47, DC 41, RESET 42, VCC 5 V, LED 3,3 V, GND comum |
+| Leitor RC522 | SPI3, SCK 39, MOSI 40, MISO 21, SDA/CS 1, VCC e RST 3,3 V, GND comum |
+| Indicadores | Buzzer no GPIO 20 e LED RGB no GPIO 48 |
+| Computador | Porta USB UART via CH343, monitor serial em 115200 |
 
-Pelo terminal, com Arduino CLI instalado e as mesmas dependências:
+Selecione a placa **ESP32S3 Dev Module**, **OPI PSRAM** e **USB CDC On Boot
+Disabled**. O script usa a tabela de partições padrão de 4 MB da montagem
+e mantém a PSRAM de 8 MB habilitada.
+
+Na raiz do projeto:
 
 ```bash
-arduino-cli lib install 'ArduinoJson@7.4.2' 'PubSubClient@2.8'
-scripts/firmware.sh compile
-scripts/firmware.sh upload /dev/ttyACM0
-scripts/firmware.sh monitor /dev/ttyACM0
+arduino-cli core install esp32:esp32@3.3.12
+arduino-cli lib install 'LovyanGFX@1.2.34' 'RFID_MFRC522v2@2.0.6' 'ArduinoJson@7.4.2' 'PubSubClient@2.8'
+cp firmware/SafeShot/config.example.h firmware/SafeShot/config.h
 ```
 
-O script também encontra o CLI local em `.tools/arduino-cli`. Feche o Monitor
-Serial do IDE antes de usar a porta pelo terminal. Upload substitui o programa
-CameraWebServer: a prévia agora fica no painel SafeBox, sem página pública no IP do ESP.
+Preencha `config.h` com o Wi-Fi de 2,4 GHz, o IP do computador na rede local,
+as portas HTTP e MQTT do Compose e a mesma `DEVICE_KEY` do `.env`. Esse arquivo
+é local e ignorado pelo Git. Inicie o Compose e passe ao script a porta
+mostrada pelo `arduino-cli board list`.
 
-## Testar sem NFC ou display
+```bash
+docker compose up -d --build
+scripts/firmware.sh compile
+scripts/firmware.sh upload /dev/cu.usbmodem5C4C2040601
+scripts/firmware.sh monitor /dev/cu.usbmodem5C4C2040601
+```
 
-Monitor Serial: **115200**, final de linha **Nova linha**. O firmware envia
-heartbeat a cada 30 s e se inscreve no MQTT. No painel `/devices`, o dispositivo
-aparece online. Com `SEED_DEMO=true`, envie `ABC123` pelo Monitor Serial para
-representar o crachá de Lucas. Isto é entrada manual, não uma leitura NFC real.
+No Linux, a porta padrão do script é `/dev/ttyACM0`. O script usa
+`ARDUINO_CLI` quando definido e também encontra o CLI local preparado em
+`~/.local/share/micro-project/esp32`.
 
-- `heartbeat`: verifica a API e registra o dispositivo.
-- `status`: consulta a última inspeção, cujo ID fica salvo na NVS.
-- `ABC123` (ou outro crachá cadastrado): captura e envia uma inspeção.
+## Validar a estação
 
-A câmera é inicializada ao receber um crachá ou uma solicitação de prévia,
-sempre com `CAMERA_ENABLED=true`.
-O template deixa `false` para permitir testar comunicação primeiro. VGA,
-qualidade JPEG 20, um framebuffer em PSRAM, descarte da primeira exposição.
-O JPEG é copiado para PSRAM e o driver é encerrado antes do HTTP. Não há vídeo
-contínuo. O resultado aparece no Monitor Serial e no painel em `/inspections`;
-o JPEG recebido pode ser visto em `/dev/images`.
+1. Confira **Dispositivos** no painel. O primeiro heartbeat é enviado ao conectar
+   o Wi-Fi e se repete a cada 30 segundos.
+2. Aproxime o crachá e cadastre no painel o UID hexadecimal que aparece como
+   `NFC: UID=...` no serial. Associe o colaborador ativo a uma regra de EPI.
+3. Retire e reaproxime o crachá. Use a prévia em tela cheia e o checklist para
+   se posicionar. O ESP captura após três segundos. Em seguida, o checklist
+   marca os EPIs detectados e destaca os que faltaram na detecção. O resultado
+   fica na tela por oito segundos e também aparece nos indicadores e em
+   **Inspeções**. Uma tag mantida junto ao leitor gera uma única leitura.
+4. Para testar a câmera pela web, abra **Estação**, escolha o dispositivo e
+   informe o crachá de um colaborador ativo. Aguarde a prévia e acione a captura.
 
-**O mock não reconhece EPI:** o resultado depende de `MOCK_DETECTED_PPE`, não do
-conteúdo da foto. O leitor NFC e o display precisam de seus modelos/pinos para
-uma implementação posterior; não são simulados como hardware funcional.
+Com final de linha **Nova linha** no monitor serial, use `inspect ABC123` para
+disparar com o crachá de demonstração, `heartbeat` para verificar a API e
+`status` para consultar a última inspeção. Os atalhos locais `r`, `+`, `-`,
+`b` e `0` a `3` ajustam a rotação, o brilho e testam buzzer e LED.
 
-## Aquecimento ainda não resolvido
-
-A OV5640 deste conjunto apresentou calor desconfortável ao toque. Captura sob
-demanda é redução de atividade, não correção comprovada. `esp_camera_deinit()`
-libera o driver e o clock, mas não garante cortar a alimentação da câmera.
-`CAMERA_ENABLED=false` também não desliga eletricamente um módulo conectado.
-Para testes sem câmera, retire-a fisicamente **com o USB desconectado**.
-Não mantenha o sensor ligado se o aquecimento intenso voltar. Validar temperatura
-e alimentação exige medição; qualidade JPEG menor não certifica operação segura.
-
-## Recuperação
-
-Antes de cada captura, o ESP consulta
-`GET /api/devices/{device_id}/active-inspection`. Se houver `pending`, só retoma
-com o mesmo crachá. Se estiver `processing`, apenas consulta o resultado. Isso
-recupera inclusive a perda da resposta de criação, sem abrir nova inspeção.
-Falhas de captura não criam registros novos. Falha de upload mantém o ID; envie
-`status` ou reenvie o mesmo crachá para consultar e, se pendente, capturar novamente.
-Não há retry automático do POST nem repetição automática da câmera.
-
-MQTT é opcional para concluir a operação: a resposta HTTP é suficiente. Resultados
-MQTT de outro ID são ignorados e resultados finais repetidos são suprimidos.
-As chamadas HTTP são síncronas, com timeout de 60 s; o intervalo de heartbeat pode
-se estender durante uma operação. Inspeções presas em `processing` após falha do
-servidor ainda requerem investigação administrativa; não são canceladas pelo ESP.
-
-Credenciais locais: `.env` e `config.h` são ignorados pelo Git; o Docker também
-exclui firmware e ferramentas do contexto. Use HTTP/MQTT apenas na rede local
-controlada. Para identificar o IP atual do computador: `ip -4 route get 1.1.1.1`
-(campo `src`).
-
-## Prévia no painel
-
-Em **Dispositivos**, clique em **Iniciar prévia** na estação com firmware atualizado.
-O botão só aparece após um heartbeat anunciar `preview_supported=true`.
-A sessão dura até 30 segundos, atualiza por JPEGs com alvo de até 10 quadros por segundo
-(QVGA 320×240, taxa real depende do Wi-Fi/servidor) e pode ser parada pelo botão. Usa dois buffers e prioriza o quadro mais recente. As inspeções continuam em VGA.
-A orientação foi girada em 180° em relação à primeira versão, na câmera, tanto
-para prévia quanto para inspeção.
-Sair da página/ocultar a aba solicita parada; se o navegador fechar abruptamente,
-a sessão expira no servidor e o firmware também limita sua duração. Uma operação
-HTTP em andamento pode atrasar a parada em alguns segundos.
-
-A prévia usa o backend como intermediário e exige login administrativo. O ESP
-consulta `/api/devices/{id}/preview-command` com a chave do dispositivo e envia
-JPEGs somente durante a sessão solicitada. Nenhuma porta HTTP é aberta no ESP,
-não se transmite DEVICE_KEY ao navegador e não se fazem requests a IPs arbitrários.
-Apenas o último frame fica em RAM; não vira inspeção nem arquivo de debug. Frames
-com mais de 3 segundos deixam de ser mostrados. O serviço usa um único worker;
-para múltiplos workers, substituir o armazenamento em RAM por um compartilhado.
-
-Ao ler um crachá, o firmware encerra a prévia antes de inspecionar. A API também
-cancela a sessão quando uma inspeção é criada e impede abrir uma prévia enquanto
-há inspeção pendente/processando. Continua necessária a avaliação do aquecimento.
+Uma falha de captura ou envio pode deixar a inspeção pendente. Ao reaproximar
+o mesmo crachá, o firmware consulta a inspeção aberta e reaproveita seu ID.
+O resultado retorna por HTTP e MQTT. O firmware consulta a API quando precisa
+recuperá-lo. O [guia de integração](../docs/esp32-integration.md) detalha as rotas.
